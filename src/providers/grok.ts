@@ -36,7 +36,7 @@ export class GrokProvider implements Provider {
           "Authorization": `Bearer ${apiKey}`,
         },
         body: JSON.stringify({
-          model: "grok-3-mini",
+          model: process.env["GROK_MODEL"] ?? "grok-3-mini",
           messages: [{ role: "user", content: prompt }],
         }),
         signal: controller.signal,
