@@ -4,15 +4,15 @@ export class DeepSeekProvider implements Provider {
   name = "deepseek";
 
   private getHost(): string {
-    return process.env["OLLAMA_HOST"] ?? "localhost";
+    return process.env["OLLAMA_HOST"] || "localhost";
   }
 
   private getPort(): number {
-    return parseInt(process.env["OLLAMA_PORT"] ?? "11434", 10);
+    return parseInt(process.env["OLLAMA_PORT"] || "11434", 10);
   }
 
   private getModel(): string {
-    return process.env["OLLAMA_MODEL"] ?? "deepseek-r1";
+    return process.env["OLLAMA_MODEL"] || "deepseek-r1";
   }
 
   private getBaseUrl(): string {
