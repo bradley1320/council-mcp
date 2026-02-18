@@ -1,3 +1,6 @@
+import { config } from "dotenv";
+import { resolve, dirname } from "path";
+import { fileURLToPath } from "url";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
@@ -7,6 +10,10 @@ import { ProviderRegistry } from "./providers/registry.js";
 import { GeminiProvider } from "./providers/gemini.js";
 import { GrokProvider } from "./providers/grok.js";
 import { DeepSeekProvider } from "./providers/deepseek.js";
+
+// Load .env from project root
+const __dirname = dirname(fileURLToPath(import.meta.url));
+config({ path: resolve(__dirname, "..", ".env") });
 
 // Set up providers
 const registry = new ProviderRegistry();
