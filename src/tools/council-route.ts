@@ -16,7 +16,6 @@ import {
   checkApproval,
   createPendingApproval,
   resolvePendingApproval,
-  getPendingApproval,
 } from "../router/approval-gate.js";
 import { executeStrategy, type ExecutionResult } from "../router/strategy-executor.js";
 
@@ -132,6 +131,12 @@ export async function councilRoute(
   };
 
   // Skip approval gate if auto_approve is explicitly true
+  if (input.auto_approve) {
+    console.warn(
+      `[council] auto_approve=true for ${taskType}/${strategy} (est. $${costEstimate.totalCostUsd.toFixed(4)})`
+    );
+  }
+
   if (!input.auto_approve) {
     const approvalCheck = checkApproval(config, classificationForGate, costEstimate, strategy);
 
@@ -175,6 +180,9 @@ export async function councilRoute(
 
 /**
  * Handle resumption of a pending approval.
+ *
+ * Uses a single resolvePendingApproval() call for atomic check-and-consume,
+ * preventing race conditions between concurrent approval requests.
  */
 async function handleApprovalResumption(
   config: RoutingConfig,
@@ -185,33 +193,29 @@ async function handleApprovalResumption(
     return { status: "error", message: "No approval_id provided." };
   }
 
-  // Check if approval exists and hasn't expired
-  const pending = getPendingApproval(input.approval_id);
-  if (!pending) {
+  // Determine resolution decision upfront
+  const decision: "reject" | "approve" | "override" = input.approved === false
+    ? "reject"
+    : (input.override_strategy || input.override_provider ? "override" : "approve");
+
+  const resolution = {
+    decision,
+    overrideStrategy: input.override_strategy,
+    overrideProvider: input.override_provider,
+  };
+
+  // Atomic check-and-consume — no separate getPendingApproval() call
+  const resolved = resolvePendingApproval(input.approval_id, resolution);
+  if (!resolved) {
     return {
       status: "error",
       message: "Approval not found or expired. Please re-initiate the request.",
     };
   }
 
+  // Handle rejection
   if (input.approved === false) {
-    // Reject — consume the approval
-    resolvePendingApproval(input.approval_id, { decision: "reject" });
     return { status: "rejected", message: "Request rejected by user." };
-  }
-
-  // Approve — resolve with optional overrides
-  const resolved = resolvePendingApproval(input.approval_id, {
-    decision: input.override_strategy || input.override_provider ? "override" : "approve",
-    overrideStrategy: input.override_strategy,
-    overrideProvider: input.override_provider,
-  });
-
-  if (!resolved) {
-    return {
-      status: "error",
-      message: "Failed to resolve approval. It may have been consumed or expired.",
-    };
   }
 
   // Use overridden provider if only one was set

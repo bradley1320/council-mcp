@@ -75,7 +75,7 @@ server.tool(
       .describe("Force a specific provider, bypassing the classifier"),
     auto_approve: z.boolean().default(false)
       .describe("Skip approval gate for this call (use with caution)"),
-    approval_id: z.string().optional()
+    approval_id: z.string().uuid().optional()
       .describe("Resume a pending approval by its ID"),
     approved: z.boolean().optional()
       .describe("Approve (true) or reject (false) a pending approval"),

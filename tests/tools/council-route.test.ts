@@ -243,7 +243,7 @@ describe("council_route", () => {
     it("should return error for expired/invalid approval_id", async () => {
       const result = await councilRoute(config, registry, {
         prompt: "",
-        approval_id: "non-existent-id",
+        approval_id: "00000000-0000-0000-0000-000000000000",
         approved: true,
       });
 
@@ -251,6 +251,92 @@ describe("council_route", () => {
       if (result.status === "error") {
         expect(result.message).toContain("expired");
       }
+    });
+
+    it("should atomically consume approval (no race window)", async () => {
+      const strictConfig = {
+        ...config,
+        cost: { ...config.cost, auto_approve_threshold_usd: 0.0001 },
+      };
+
+      mockClassify.mockResolvedValue(
+        makeOrchestratorResult({
+          taskType: "audit",
+          confidence: 0.90,
+          classifierMethod: "semantic",
+          rationale: "Audit task",
+        })
+      );
+
+      // Get pending approval
+      const pending = await councilRoute(strictConfig, registry, {
+        prompt: "Analyze everything " + "x".repeat(10000),
+      });
+      expect(pending.status).toBe("pending_approval");
+      const approvalId = (pending as any).approval_id;
+
+      // First resolution succeeds
+      const result1 = await councilRoute(strictConfig, registry, {
+        prompt: "",
+        approval_id: approvalId,
+        approved: true,
+      });
+      expect(result1.status).toBe("completed");
+
+      // Second resolution fails — approval already consumed
+      const result2 = await councilRoute(strictConfig, registry, {
+        prompt: "",
+        approval_id: approvalId,
+        approved: true,
+      });
+      expect(result2.status).toBe("error");
+    });
+  });
+
+  describe("security: auto_approve audit logging", () => {
+    it("should log a warning when auto_approve=true is used", async () => {
+      const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+      mockClassify.mockResolvedValue(
+        makeOrchestratorResult({
+          taskType: "quick-check",
+          confidence: 0.95,
+          classifierMethod: "heuristic",
+          rationale: "test",
+        })
+      );
+
+      await councilRoute(config, registry, {
+        prompt: "test",
+        auto_approve: true,
+      });
+
+      expect(warnSpy).toHaveBeenCalledWith(
+        expect.stringContaining("[council] auto_approve=true")
+      );
+
+      warnSpy.mockRestore();
+    });
+
+    it("should not log when auto_approve is false or omitted", async () => {
+      const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+      mockClassify.mockResolvedValue(
+        makeOrchestratorResult({
+          taskType: "quick-check",
+          confidence: 0.95,
+          classifierMethod: "heuristic",
+          rationale: "test",
+        })
+      );
+
+      await councilRoute(config, registry, { prompt: "test" });
+
+      expect(warnSpy).not.toHaveBeenCalledWith(
+        expect.stringContaining("[council] auto_approve=true")
+      );
+
+      warnSpy.mockRestore();
     });
   });
 
