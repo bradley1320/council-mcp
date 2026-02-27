@@ -1,3 +1,182 @@
-// Human-in-the-loop approval logic
-// Implementation deferred to Phase 6
-export {};
+/**
+ * Approval Gate — Human-in-the-Loop
+ *
+ * Determines whether a routing decision needs human approval before execution.
+ * Manages pending approval state with 5-minute expiry.
+ *
+ * Auto-Advance (no approval) if ALL true:
+ *   - Estimated cost < auto_approve_threshold_usd (default $0.15)
+ *   - Strategy is "single"
+ *   - Classifier confidence >= 0.70
+ *
+ * Requires Approval if ANY true:
+ *   - Estimated cost >= auto_approve_threshold_usd
+ *   - Strategy is "consensus" AND consensus_always_requires_approval is true
+ *   - Classifier confidence < 0.70 and strategy is not "consensus"
+ */
+import { randomUUID } from "crypto";
+import type { RoutingConfig } from "../config/routing-config.js";
+import type { ClassificationResult, Strategy, ProviderName } from "../config/taxonomy.js";
+import type { CostEstimate } from "./cost-estimator.js";
+
+const APPROVAL_EXPIRY_MS = 5 * 60 * 1000; // 5 minutes
+
+export interface ApprovalCheck {
+  requiresApproval: boolean;
+  reasons: string[];
+}
+
+export interface PendingApproval {
+  approvalId: string;
+  classification: ClassificationResult;
+  costEstimate: CostEstimate;
+  strategy: Strategy;
+  providers: ProviderName[];
+  prompt: string;
+  context?: string;
+  createdAt: number;
+  expiresAt: number;
+}
+
+export type ApprovalDecision = "approve" | "reject" | "override";
+
+export interface ApprovalResolution {
+  decision: ApprovalDecision;
+  overrideStrategy?: Strategy;
+  overrideProvider?: ProviderName;
+}
+
+// In-memory store for pending approvals
+const pendingApprovals = new Map<string, PendingApproval>();
+
+/**
+ * Check whether a routing decision requires human approval.
+ */
+export function checkApproval(
+  config: RoutingConfig,
+  classification: ClassificationResult,
+  costEstimate: CostEstimate,
+  strategy: Strategy
+): ApprovalCheck {
+  const reasons: string[] = [];
+
+  // Check cost threshold
+  if (costEstimate.totalCostUsd >= config.cost.auto_approve_threshold_usd) {
+    reasons.push(
+      `Estimated cost $${costEstimate.totalCostUsd.toFixed(4)} exceeds auto-approve threshold $${config.cost.auto_approve_threshold_usd.toFixed(2)}`
+    );
+  }
+
+  // Check consensus approval requirement
+  if (strategy === "consensus" && config.cost.consensus_always_requires_approval) {
+    reasons.push("Consensus strategy requires approval (consensus_always_requires_approval is enabled)");
+  }
+
+  // Check low confidence for non-consensus routes
+  if (classification.confidence < 0.70 && strategy !== "consensus") {
+    reasons.push(
+      `Low classifier confidence (${classification.confidence.toFixed(2)}) for non-consensus route`
+    );
+  }
+
+  return {
+    requiresApproval: reasons.length > 0,
+    reasons,
+  };
+}
+
+/**
+ * Create a pending approval request.
+ * Returns the approval ID that the caller can use to resolve later.
+ */
+export function createPendingApproval(
+  classification: ClassificationResult,
+  costEstimate: CostEstimate,
+  strategy: Strategy,
+  providers: ProviderName[],
+  prompt: string,
+  context?: string
+): PendingApproval {
+  // Clean up expired approvals
+  pruneExpired();
+
+  const now = Date.now();
+  const approval: PendingApproval = {
+    approvalId: randomUUID(),
+    classification,
+    costEstimate,
+    strategy,
+    providers,
+    prompt,
+    context,
+    createdAt: now,
+    expiresAt: now + APPROVAL_EXPIRY_MS,
+  };
+
+  pendingApprovals.set(approval.approvalId, approval);
+  return approval;
+}
+
+/**
+ * Retrieve a pending approval by ID.
+ * Returns null if not found or expired.
+ */
+export function getPendingApproval(approvalId: string): PendingApproval | null {
+  pruneExpired();
+  return pendingApprovals.get(approvalId) ?? null;
+}
+
+/**
+ * Resolve a pending approval.
+ * Returns the approval if found and not expired, or null.
+ */
+export function resolvePendingApproval(
+  approvalId: string,
+  resolution: ApprovalResolution
+): PendingApproval | null {
+  pruneExpired();
+
+  const approval = pendingApprovals.get(approvalId);
+  if (!approval) {
+    return null;
+  }
+
+  pendingApprovals.delete(approvalId);
+
+  // Apply overrides if provided
+  if (resolution.overrideStrategy) {
+    approval.strategy = resolution.overrideStrategy;
+  }
+  if (resolution.overrideProvider) {
+    approval.providers = [resolution.overrideProvider];
+  }
+
+  return approval;
+}
+
+/**
+ * Get the number of active (non-expired) pending approvals.
+ */
+export function getPendingApprovalCount(): number {
+  pruneExpired();
+  return pendingApprovals.size;
+}
+
+/**
+ * Clear all pending approvals (for testing).
+ */
+export function clearPendingApprovals(): void {
+  pendingApprovals.clear();
+}
+
+/**
+ * Remove expired approvals from the store.
+ */
+function pruneExpired(): void {
+  const now = Date.now();
+  for (const [id, approval] of pendingApprovals) {
+    if (now >= approval.expiresAt) {
+      pendingApprovals.delete(id);
+    }
+  }
+}
