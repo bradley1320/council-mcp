@@ -206,13 +206,28 @@ async function handleApprovalResumption(
   };
 
   // Atomic check-and-consume — no separate getPendingApproval() call
-  const resolved = resolvePendingApproval(input.approval_id, resolution);
-  if (!resolved) {
+  const resolveResult = resolvePendingApproval(input.approval_id, resolution);
+
+  if (resolveResult.status === "expired") {
     return {
       status: "error",
-      message: "Approval not found or expired. Please re-initiate the request.",
+      message: "Approval expired. The 5-minute approval window has passed. Please re-initiate the request.",
     };
   }
+  if (resolveResult.status === "not_found") {
+    return {
+      status: "error",
+      message: "Approval not found. The approval ID does not match any pending request.",
+    };
+  }
+  if (resolveResult.status === "invalid_override") {
+    return {
+      status: "error",
+      message: "Invalid override. The specified strategy or provider override is not valid.",
+    };
+  }
+
+  const resolved = resolveResult.approval;
 
   // Handle rejection
   if (input.approved === false) {

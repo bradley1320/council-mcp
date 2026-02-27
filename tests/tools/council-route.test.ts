@@ -240,7 +240,7 @@ describe("council_route", () => {
       expect(result.status).toBe("rejected");
     });
 
-    it("should return error for expired/invalid approval_id", async () => {
+    it("should return error for non-existent approval_id", async () => {
       const result = await councilRoute(config, registry, {
         prompt: "",
         approval_id: "00000000-0000-0000-0000-000000000000",
@@ -249,7 +249,7 @@ describe("council_route", () => {
 
       expect(result.status).toBe("error");
       if (result.status === "error") {
-        expect(result.message).toContain("expired");
+        expect(result.message).toContain("not found");
       }
     });
 

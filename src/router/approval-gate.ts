@@ -135,27 +135,40 @@ export function getPendingApproval(approvalId: string): PendingApproval | null {
   return pendingApprovals.get(approvalId) ?? null;
 }
 
+export type ResolveResult =
+  | { status: "resolved"; approval: PendingApproval }
+  | { status: "expired" }
+  | { status: "not_found" }
+  | { status: "invalid_override" };
+
 /**
  * Resolve a pending approval.
- * Returns the approval if found and not expired, or null.
+ * Returns a discriminated result indicating success, expiry, or not found.
  */
 export function resolvePendingApproval(
   approvalId: string,
   resolution: ApprovalResolution
-): PendingApproval | null {
+): ResolveResult {
+  // Check if the approval exists but is expired BEFORE pruning
+  const maybeExpired = pendingApprovals.get(approvalId);
+  if (maybeExpired && Date.now() >= maybeExpired.expiresAt) {
+    pendingApprovals.delete(approvalId);
+    return { status: "expired" };
+  }
+
   pruneExpired();
 
   const approval = pendingApprovals.get(approvalId);
   if (!approval) {
-    return null;
+    return { status: "not_found" };
   }
 
   // Validate overrides before applying
   if (resolution.overrideStrategy && !Strategies.includes(resolution.overrideStrategy)) {
-    return null; // Invalid strategy override — reject silently
+    return { status: "invalid_override" };
   }
   if (resolution.overrideProvider && !ProviderNames.includes(resolution.overrideProvider)) {
-    return null; // Invalid provider override — reject silently
+    return { status: "invalid_override" };
   }
 
   pendingApprovals.delete(approvalId);
@@ -168,7 +181,7 @@ export function resolvePendingApproval(
     approval.providers = [resolution.overrideProvider];
   }
 
-  return approval;
+  return { status: "resolved", approval };
 }
 
 /**

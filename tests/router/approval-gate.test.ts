@@ -209,18 +209,20 @@ describe("ApprovalGate", () => {
         "test prompt"
       );
 
-      const resolved = resolvePendingApproval(approval.approvalId, {
+      const result = resolvePendingApproval(approval.approvalId, {
         decision: "approve",
       });
 
-      expect(resolved).not.toBeNull();
-      expect(resolved!.approvalId).toBe(approval.approvalId);
+      expect(result.status).toBe("resolved");
+      if (result.status === "resolved") {
+        expect(result.approval.approvalId).toBe(approval.approvalId);
+      }
 
       // Should be removed after resolution
       expect(getPendingApproval(approval.approvalId)).toBeNull();
     });
 
-    it("should return null when resolving already-resolved approval", () => {
+    it("should return not_found when resolving already-resolved approval", () => {
       const approval = createPendingApproval(
         makeClassification(),
         makeCostEstimate(),
@@ -232,7 +234,7 @@ describe("ApprovalGate", () => {
       resolvePendingApproval(approval.approvalId, { decision: "approve" });
       const secondResolve = resolvePendingApproval(approval.approvalId, { decision: "approve" });
 
-      expect(secondResolve).toBeNull();
+      expect(secondResolve.status).toBe("not_found");
     });
 
     it("should apply strategy override on resolution", () => {
@@ -244,12 +246,15 @@ describe("ApprovalGate", () => {
         "test prompt"
       );
 
-      const resolved = resolvePendingApproval(approval.approvalId, {
+      const result = resolvePendingApproval(approval.approvalId, {
         decision: "override",
         overrideStrategy: "consensus",
       });
 
-      expect(resolved!.strategy).toBe("consensus");
+      expect(result.status).toBe("resolved");
+      if (result.status === "resolved") {
+        expect(result.approval.strategy).toBe("consensus");
+      }
     });
 
     it("should apply provider override on resolution", () => {
@@ -261,12 +266,15 @@ describe("ApprovalGate", () => {
         "test prompt"
       );
 
-      const resolved = resolvePendingApproval(approval.approvalId, {
+      const result = resolvePendingApproval(approval.approvalId, {
         decision: "override",
         overrideProvider: "gemini",
       });
 
-      expect(resolved!.providers).toEqual(["gemini"]);
+      expect(result.status).toBe("resolved");
+      if (result.status === "resolved") {
+        expect(result.approval.providers).toEqual(["gemini"]);
+      }
     });
 
     it("should track pending approval count", () => {
@@ -304,13 +312,13 @@ describe("ApprovalGate", () => {
         "test prompt"
       );
 
-      const resolved = resolvePendingApproval(approval.approvalId, {
+      const result = resolvePendingApproval(approval.approvalId, {
         decision: "override",
         overrideStrategy: "invalid-strategy" as any,
       });
 
       // Should reject — approval stays in store
-      expect(resolved).toBeNull();
+      expect(result.status).toBe("invalid_override");
       // Approval should NOT have been consumed
       expect(getPendingApproval(approval.approvalId)).not.toBeNull();
     });
@@ -324,12 +332,12 @@ describe("ApprovalGate", () => {
         "test prompt"
       );
 
-      const resolved = resolvePendingApproval(approval.approvalId, {
+      const result = resolvePendingApproval(approval.approvalId, {
         decision: "override",
         overrideProvider: "unknown-provider" as any,
       });
 
-      expect(resolved).toBeNull();
+      expect(result.status).toBe("invalid_override");
       expect(getPendingApproval(approval.approvalId)).not.toBeNull();
     });
 
@@ -342,12 +350,14 @@ describe("ApprovalGate", () => {
           ["deepseek"],
           "test"
         );
-        const resolved = resolvePendingApproval(approval.approvalId, {
+        const result = resolvePendingApproval(approval.approvalId, {
           decision: "override",
           overrideStrategy: strategy,
         });
-        expect(resolved).not.toBeNull();
-        expect(resolved!.strategy).toBe(strategy);
+        expect(result.status).toBe("resolved");
+        if (result.status === "resolved") {
+          expect(result.approval.strategy).toBe(strategy);
+        }
       }
     });
 
@@ -360,12 +370,14 @@ describe("ApprovalGate", () => {
           ["deepseek"],
           "test"
         );
-        const resolved = resolvePendingApproval(approval.approvalId, {
+        const result = resolvePendingApproval(approval.approvalId, {
           decision: "override",
           overrideProvider: provider,
         });
-        expect(resolved).not.toBeNull();
-        expect(resolved!.providers).toEqual([provider]);
+        expect(result.status).toBe("resolved");
+        if (result.status === "resolved") {
+          expect(result.approval.providers).toEqual([provider]);
+        }
       }
     });
   });
@@ -457,7 +469,7 @@ describe("ApprovalGate", () => {
       expect(retrieved).not.toBeNull();
     });
 
-    it("should return null when resolving expired approval", () => {
+    it("should return expired status when resolving expired approval", () => {
       const approval = createPendingApproval(
         makeClassification(),
         makeCostEstimate(),
@@ -468,8 +480,8 @@ describe("ApprovalGate", () => {
 
       vi.advanceTimersByTime(5 * 60 * 1000 + 1);
 
-      const resolved = resolvePendingApproval(approval.approvalId, { decision: "approve" });
-      expect(resolved).toBeNull();
+      const result = resolvePendingApproval(approval.approvalId, { decision: "approve" });
+      expect(result.status).toBe("expired");
     });
 
     it("should prune expired approvals from count", () => {
