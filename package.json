@@ -1,7 +1,7 @@
 {
   "name": "council-mcp",
-  "version": "0.1.0",
-  "description": "MCP server that fans out prompts to Gemini, Grok, and DeepSeek in parallel and returns structured consensus results",
+  "version": "2.0.0",
+  "description": "MCP server that intelligently routes prompts across Gemini, Grok, and DeepSeek using a tri-layer classifier",
   "type": "module",
   "main": "dist/index.js",
   "scripts": {
