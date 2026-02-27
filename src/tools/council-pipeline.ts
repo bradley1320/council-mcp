@@ -9,6 +9,7 @@ import type { ProviderRegistry } from "../providers/registry.js";
 import type { ProviderName } from "../config/taxonomy.js";
 import type { Provider, ProviderResponse } from "../providers/provider.js";
 import { estimateCost } from "../router/cost-estimator.js";
+import { buildRecord, logRecord } from "../telemetry/history-logger.js";
 
 export interface PipelineStep {
   provider: ProviderName;
@@ -148,13 +149,53 @@ export async function councilPipeline(
     lastOutput = response.response;
   }
 
+  const totalLatencyMs = Date.now() - startTime;
+
+  // --- Telemetry: per-step records ---
+  for (const step of trace) {
+    logRecord(buildRecord({
+      prompt: input.initial_prompt,
+      taskType: "pipeline-step",
+      classifierMethod: "override",
+      classifierConfidence: 1.0,
+      strategy: "pipeline",
+      providersUsed: [step.provider],
+      fallbackTriggered: false,
+      explorationRoute: false,
+      humanApproved: null,
+      latencyMs: step.latency_ms,
+      costUsd: 0,
+      success: step.status === "success",
+      agreementScore: null,
+      responseText: step.output_preview,
+    }));
+  }
+
+  // --- Telemetry: aggregate record ---
+  logRecord(buildRecord({
+    prompt: input.initial_prompt,
+    taskType: "pipeline",
+    classifierMethod: "override",
+    classifierConfidence: 1.0,
+    strategy: "pipeline",
+    providersUsed: trace.map((s) => s.provider),
+    fallbackTriggered: false,
+    explorationRoute: false,
+    humanApproved: null,
+    latencyMs: totalLatencyMs,
+    costUsd: totalCostUsd,
+    success: true,
+    agreementScore: null,
+    responseText: lastOutput,
+  }));
+
   return {
     status: "completed",
     steps_executed: input.steps.length,
     final_output: lastOutput,
     pipeline_trace: trace,
     total_cost_usd: totalCostUsd,
-    total_latency_ms: Date.now() - startTime,
+    total_latency_ms: totalLatencyMs,
   };
 }
 

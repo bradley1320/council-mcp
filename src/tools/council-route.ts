@@ -18,6 +18,7 @@ import {
   resolvePendingApproval,
 } from "../router/approval-gate.js";
 import { executeStrategy, type ExecutionResult } from "../router/strategy-executor.js";
+import { buildRecord, logRecord } from "../telemetry/history-logger.js";
 
 export interface RouteInput {
   prompt: string;
@@ -297,6 +298,24 @@ async function executeAndFormat(
       latencyMs: r.latencyMs,
     }));
   }
+
+  // --- Telemetry ---
+  logRecord(buildRecord({
+    prompt,
+    taskType,
+    classifierMethod,
+    classifierConfidence: confidence,
+    strategy,
+    providersUsed: successfulResponses.map((r) => r.provider),
+    fallbackTriggered: result.fallbackTriggered,
+    explorationRoute: false,
+    humanApproved: null, // TODO: pass through from approval flow
+    latencyMs: result.totalLatencyMs,
+    costUsd: 0,
+    success: successfulResponses.length > 0,
+    agreementScore: null,
+    responseText: primaryResponse,
+  }));
 
   return output;
 }

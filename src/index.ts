@@ -17,6 +17,7 @@ import { initSemanticLayer } from "./router/semantic-layer.js";
 import { councilClassify } from "./tools/council-classify.js";
 import { councilRoute } from "./tools/council-route.js";
 import { councilPipeline } from "./tools/council-pipeline.js";
+import { buildRecord, logRecord } from "./telemetry/history-logger.js";
 import type { Strategy, ProviderName } from "./config/taxonomy.js";
 
 // Load .env from project root
@@ -161,11 +162,30 @@ server.tool(
       ),
   },
   async (args) => {
+    const auditStart = Date.now();
     const result = await engine.audit({
       brief: args.brief,
       focus: args.focus,
       providers: args.providers,
     });
+
+    // --- Telemetry ---
+    logRecord(buildRecord({
+      prompt: args.brief,
+      taskType: "audit",
+      classifierMethod: "override",
+      classifierConfidence: 1.0,
+      strategy: "consensus",
+      providersUsed: result.providers_responded ?? [],
+      fallbackTriggered: false,
+      explorationRoute: false,
+      humanApproved: null,
+      latencyMs: Date.now() - auditStart,
+      costUsd: 0,
+      success: (result.providers_responded?.length ?? 0) > 0,
+      agreementScore: null,
+      responseText: JSON.stringify(result.consensus ?? []),
+    }));
 
     return {
       content: [
