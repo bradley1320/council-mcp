@@ -13,6 +13,19 @@ v1 had one tool (`council_audit`) that fan-out queried all providers. v2 adds in
 - **Telemetry** — JSONL logging of every routing decision for offline analysis and bandit weight updates.
 - **Exploration routing** — 5% epsilon-greedy exploration to discover better provider assignments.
 
+## Task Categories
+
+| Category | Description | Default Strategy | Primary Provider |
+|----------|-------------|-----------------|-----------------|
+| `quick-check` | Fact lookup, basic Q&A, formatting | single | DeepSeek |
+| `code-reasoning` | Debugging, refactoring, code generation | single | Grok |
+| `deep-research` | Large context synthesis, codebase analysis | single | Gemini |
+| `multimodal` | Image analysis, diagrams, screenshots | single | Gemini |
+| `creative` | Brainstorming, writing, drafting | single | Grok |
+| `audit` | Security review, compliance, consensus-critical | consensus | All |
+
+The classifier auto-detects the category. Heuristic triggers (token count, MIME type, code blocks) short-circuit; ambiguous prompts fall through to semantic and LLM layers.
+
 ## Tools
 
 ### `council_classify`
@@ -29,6 +42,26 @@ Use council_classify to check how "Debug this async handler" would be routed.
 
 **Returns:** `task_type`, `confidence`, `recommended_strategy`, `recommended_provider`, `estimated_cost_usd`, `requires_approval`, and classifier metadata.
 
+<details>
+<summary>Example response</summary>
+
+```json
+{
+  "task_type": "code-reasoning",
+  "confidence": 0.91,
+  "classifier_method": "semantic",
+  "recommended_strategy": "single",
+  "recommended_provider": "grok",
+  "fallback_provider": "deepseek",
+  "estimated_cost_usd": 0.002,
+  "estimated_latency_ms": 35000,
+  "requires_approval": false,
+  "rationale": "Contains debugging keywords; semantic similarity 0.91 to code-reasoning cluster"
+}
+```
+
+</details>
+
 ### `council_route`
 
 The primary v2 entry point. Classifies, gates, and executes in one call.
@@ -44,9 +77,65 @@ Use council_route to debug this function that returns undefined.
 - `strategy_override` (enum, optional) — Force `single`, `consensus`, or `pipeline`
 - `provider_override` (enum, optional) — Force `gemini`, `grok`, or `deepseek`
 - `auto_approve` (boolean, default: false) — Skip the approval gate
-- `approval_id` / `approved` — Resume a pending approval
+
+**Approval parameters** (for resuming a pending approval):
+- `approval_id` (string, UUID) — Resume a pending approval
+- `approved` (boolean) — Approve (`true`) or reject (`false`)
+- `override_strategy` (enum, optional) — Override strategy when approving: `single`, `consensus`, `pipeline`
+- `override_provider` (enum, optional) — Override provider when approving: `gemini`, `grok`, `deepseek`
 
 **Returns:** `completed` with response and routing metadata, `pending_approval` with cost estimate and approval ID, `rejected`, or `error`.
+
+<details>
+<summary>Example response (completed)</summary>
+
+```json
+{
+  "status": "completed",
+  "task_type": "code-reasoning",
+  "strategy_used": "single",
+  "providers_used": ["grok"],
+  "response": "The function returns undefined because...",
+  "routing_metadata": {
+    "classifier_method": "heuristic",
+    "confidence": 0.90,
+    "cost_usd": 0.00,
+    "latency_ms": 34200,
+    "fallback_triggered": false,
+    "exploration_route": false
+  }
+}
+```
+
+</details>
+
+<details>
+<summary>Example response (pending approval)</summary>
+
+```json
+{
+  "status": "pending_approval",
+  "approval_id": "route_1709abc",
+  "task_type": "audit",
+  "recommended_strategy": "consensus",
+  "providers": ["gemini", "grok", "deepseek"],
+  "estimated_cost_usd": 0.42,
+  "requires_approval_because": "Estimated cost ($0.42) exceeds auto-approve threshold ($0.15)",
+  "message": "Approve, reject, or override strategy."
+}
+```
+
+To approve, call `council_route` again:
+
+```json
+{
+  "prompt": "",
+  "approval_id": "route_1709abc",
+  "approved": true
+}
+```
+
+</details>
 
 ### `council_pipeline`
 
@@ -65,6 +154,37 @@ Use council_pipeline with initial_prompt "Review this auth code" and steps:
 
 **Returns:** `pipeline_trace` with per-step results, `final_output`, cost, and latency.
 
+<details>
+<summary>Example response</summary>
+
+```json
+{
+  "status": "completed",
+  "steps_executed": 2,
+  "final_output": "Here are the proposed fixes for each vulnerability...",
+  "pipeline_trace": [
+    {
+      "step": 1,
+      "provider": "grok",
+      "instruction": "Identify security vulnerabilities",
+      "latency_ms": 35000,
+      "output_preview": "Found 3 vulnerabilities: 1) SQL injection in..."
+    },
+    {
+      "step": 2,
+      "provider": "deepseek",
+      "instruction": "Propose fixes for each vulnerability found",
+      "latency_ms": 1800,
+      "output_preview": "Fix 1: Use parameterized queries instead of..."
+    }
+  ],
+  "total_cost_usd": 0.001,
+  "total_latency_ms": 36800
+}
+```
+
+</details>
+
 ### `council_audit`
 
 Original v1 fan-out tool. Queries all providers in parallel and returns structured consensus.
@@ -80,14 +200,95 @@ Use council_audit to review this authentication module for security issues.
 
 **Returns:** `consensus`, `disagreements`, `recommendations`, `raw_responses`, and `metadata`.
 
+<details>
+<summary>Example response</summary>
+
+```json
+{
+  "consensus": "The authentication module has three critical issues...",
+  "disagreements": [
+    {
+      "topic": "Session token storage",
+      "positions": {
+        "gemini": "Use HttpOnly cookies",
+        "grok": "Use localStorage with encryption",
+        "deepseek": "Use HttpOnly cookies"
+      }
+    }
+  ],
+  "recommendations": [
+    "Implement rate limiting on login endpoint",
+    "Switch from MD5 to bcrypt for password hashing",
+    "Add CSRF token validation"
+  ],
+  "metadata": {
+    "providers_responded": ["gemini", "grok", "deepseek"],
+    "agreement_score": 0.85,
+    "latency_ms": 82000
+  }
+}
+```
+
+</details>
+
 ### `council_status`
 
 Health check showing provider availability, classifier status, routing history stats, and configuration.
 
+**Returns:**
+- **Provider availability** — Per-provider up/down status
+- **Classifier layer health** — Heuristic, semantic, and LLM layers with individual status
+- **Routing history stats** — Total records, date range, recent success rate
+- **Router config** — Version, exploration rate, auto-approve threshold, fallback strategy
+
+<details>
+<summary>Example response</summary>
+
+```json
+{
+  "providers": {
+    "gemini": { "status": "available" },
+    "grok": { "status": "available" },
+    "deepseek": { "status": "available", "mode": "cloud" }
+  },
+  "router": {
+    "status": "operational",
+    "classifier_layers": {
+      "heuristic": "active",
+      "semantic": "active",
+      "llm": "active"
+    },
+    "embedding_model": "all-MiniLM-L6-v2",
+    "reference_vectors_loaded": 90,
+    "routing_history_entries": 1247,
+    "config_version": "2.0"
+  }
+}
+```
+
+</details>
+
 ## Prerequisites
 
 - Node.js 20+
-- At least one provider configured (see below)
+- At least one provider API key (see [Configure](#configure))
+- Gemini CLI installed globally if using Gemini: `npm install -g @google/gemini-cli`
+
+## Quick Start
+
+```bash
+git clone git@github.com:bradley1320/council-mcp.git
+cd council-mcp
+npm install && npm run build
+npx tsx scripts/generate-embeddings.ts
+cp .env.example .env   # add your API keys
+```
+
+Test with a classification dry-run:
+
+```
+Use council_classify to check how "What does HTTP 404 mean?" would be routed.
+```
 
 ## Install
 
@@ -96,7 +297,10 @@ git clone git@github.com:bradley1320/council-mcp.git
 cd council-mcp
 npm install
 npm run build
+npx tsx scripts/generate-embeddings.ts
 ```
+
+The last step generates reference vectors for the semantic classifier layer. Only needed once (or after modifying seed prompts).
 
 ## Configure
 
@@ -125,7 +329,11 @@ The routing behavior is configured in `config/routing_config.yaml`. Key settings
 | Setting | Default | Description |
 |---------|---------|-------------|
 | `classifier.exploration_rate` | `0.05` | Fraction of routes sent to non-primary provider for learning |
+| `classifier.semantic_confidence_threshold` | `0.40` | Minimum cosine similarity to accept semantic classification |
+| `classifier.llm_confidence_threshold` | `0.70` | Minimum confidence to accept LLM classification |
+| `classifier.fallback_strategy` | `consensus` | Strategy used when all classifier layers produce low confidence |
 | `cost.auto_approve_threshold_usd` | `0.15` | Below this cost, routes execute without approval |
+| `cost.max_single_call_usd` | `1.00` | Hard ceiling per individual API call |
 | `cost.consensus_always_requires_approval` | `false` | Require approval for all consensus routes |
 
 ## Provider Setup
@@ -172,7 +380,7 @@ npx tsx scripts/bandit-update.ts
 npx tsx scripts/bandit-update.ts --window-days 14 --alpha 0.5
 ```
 
-This reads `data/routing_history.json` and outputs suggested changes to `config/routing_config.yaml` provider strengths. Changes are not auto-applied.
+This reads `data/routing_history.json` (JSONL format — one JSON object per line, not a JSON array; parse line-by-line) and outputs suggested changes to `config/routing_config.yaml` provider strengths. Changes are not auto-applied.
 
 ## Architecture
 
@@ -205,6 +413,13 @@ Claude Code
 │    └─ DeepSeek (Cloud API / Ollama)             │
 └────────────────────────────────────────────────┘
 ```
+
+## Contributing
+
+Issues and PRs welcome. Before submitting:
+
+- Run `npm test` — all 346 tests must pass
+- Follow conventional commits (`feat:`, `fix:`, `docs:`)
 
 ## License
 
