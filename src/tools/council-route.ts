@@ -308,7 +308,7 @@ async function executeAndFormat(
     strategy,
     providersUsed: successfulResponses.map((r) => r.provider),
     fallbackTriggered: result.fallbackTriggered,
-    explorationRoute: false,
+    explorationRoute: result.explorationRoute,
     humanApproved: null, // TODO: pass through from approval flow
     latencyMs: result.totalLatencyMs,
     costUsd: 0,

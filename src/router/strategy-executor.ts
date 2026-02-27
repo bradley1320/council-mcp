@@ -22,6 +22,7 @@ export interface ExecutionResult {
     recommendations: Array<{ provider: string; recommendation: string }>;
   };
   fallbackTriggered: boolean;
+  explorationRoute: boolean;
   totalLatencyMs: number;
 }
 
@@ -61,8 +62,45 @@ export async function executeStrategy(
 }
 
 /**
+ * Determine if this route should be an exploration route (epsilon-greedy).
+ * Returns the alternate provider name if exploring, or null for exploitation.
+ *
+ * Exploration is skipped if:
+ * - There's a provider override (explicit user choice)
+ * - Only one provider is available
+ * - The random roll exceeds exploration_rate
+ */
+export function shouldExplore(
+  config: RoutingConfig,
+  category: TaskCategory,
+  available: Provider[],
+  providerOverride?: ProviderName,
+  randomValue?: number
+): ProviderName | null {
+  if (providerOverride) return null;
+  if (available.length < 2) return null;
+
+  const explorationRate = config.classifier.exploration_rate;
+  if (explorationRate <= 0) return null;
+
+  const roll = randomValue ?? Math.random();
+  if (roll >= explorationRate) return null;
+
+  // Pick a random alternative provider (not the primary for this category)
+  const categoryConfig = config.taxonomy[category];
+  const primaryName = categoryConfig?.primary_provider;
+
+  const alternatives = available.filter((p) => p.name !== primaryName);
+  if (alternatives.length === 0) return null;
+
+  const picked = alternatives[Math.floor((randomValue ?? Math.random()) * alternatives.length)];
+  return picked.name as ProviderName;
+}
+
+/**
  * Single strategy: route to the best provider for this category.
  * Falls back to fallback_provider if primary fails.
+ * Supports epsilon-greedy exploration when no provider override is set.
  */
 async function executeSingle(
   config: RoutingConfig,
@@ -80,6 +118,7 @@ async function executeSingle(
       strategy: "single",
       responses: [],
       fallbackTriggered: false,
+      explorationRoute: false,
       totalLatencyMs: Date.now() - start,
     };
   }
@@ -87,8 +126,12 @@ async function executeSingle(
   const available = await registry.getAvailableProviders();
   const availableMap = new Map(available.map((p) => [p.name, p]));
 
-  // Try primary provider (override takes precedence)
-  const primaryName = providerOverride ?? categoryConfig.primary_provider;
+  // Check for exploration route (epsilon-greedy)
+  const explorationProvider = shouldExplore(config, category, available, providerOverride);
+  const isExploration = explorationProvider !== null;
+
+  // Try primary provider (exploration override > explicit override > config primary)
+  const primaryName = explorationProvider ?? providerOverride ?? categoryConfig.primary_provider;
   if (primaryName !== "all") {
     const primary = availableMap.get(primaryName);
     if (primary) {
@@ -98,6 +141,7 @@ async function executeSingle(
           strategy: "single",
           responses: [response],
           fallbackTriggered: false,
+          explorationRoute: isExploration,
           totalLatencyMs: Date.now() - start,
         };
       }
@@ -115,6 +159,7 @@ async function executeSingle(
           strategy: "single",
           responses: [response],
           fallbackTriggered: true,
+          explorationRoute: isExploration,
           totalLatencyMs: Date.now() - start,
         };
       }
@@ -130,6 +175,7 @@ async function executeSingle(
         strategy: "single",
         responses: [response],
         fallbackTriggered: true,
+        explorationRoute: isExploration,
         totalLatencyMs: Date.now() - start,
       };
     }
@@ -140,6 +186,7 @@ async function executeSingle(
     strategy: "single",
     responses: [],
     fallbackTriggered: true,
+    explorationRoute: isExploration,
     totalLatencyMs: Date.now() - start,
   };
 }
@@ -162,6 +209,7 @@ async function executeConsensus(
       responses: [],
       consensus: { consensus: [], disagreements: [], recommendations: [] },
       fallbackTriggered: false,
+      explorationRoute: false,
       totalLatencyMs: Date.now() - start,
     };
   }
@@ -185,6 +233,7 @@ async function executeConsensus(
     responses,
     consensus: analysis,
     fallbackTriggered: false,
+    explorationRoute: false,
     totalLatencyMs: Date.now() - start,
   };
 }
@@ -208,6 +257,7 @@ async function executePipeline(
       strategy: "pipeline",
       responses: [],
       fallbackTriggered: false,
+      explorationRoute: false,
       totalLatencyMs: Date.now() - start,
     };
   }
@@ -234,6 +284,7 @@ async function executePipeline(
     strategy: "pipeline",
     responses,
     fallbackTriggered: false,
+    explorationRoute: false,
     totalLatencyMs: Date.now() - start,
   };
 }

@@ -4,7 +4,7 @@ import { fileURLToPath } from "url";
 import { loadRoutingConfig } from "../../src/config/routing-config.js";
 import { ProviderRegistry } from "../../src/providers/registry.js";
 import type { Provider, ProviderResponse } from "../../src/providers/provider.js";
-import { executeStrategy } from "../../src/router/strategy-executor.js";
+import { executeStrategy, shouldExplore } from "../../src/router/strategy-executor.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const configPath = resolve(__dirname, "..", "..", "config", "routing_config.yaml");
@@ -354,6 +354,110 @@ describe("StrategyExecutor", () => {
 
       expect(result.totalLatencyMs).toBeGreaterThanOrEqual(0);
       expect(typeof result.totalLatencyMs).toBe("number");
+    });
+  });
+
+  describe("exploration routing", () => {
+    describe("shouldExplore", () => {
+      const providers: Provider[] = [
+        mockProvider("deepseek", true),
+        mockProvider("grok", true),
+        mockProvider("gemini", true),
+      ];
+
+      it("should return null when provider override is set", () => {
+        // Provider override = explicit user choice, skip exploration
+        const result = shouldExplore(config, "quick-check", providers, "grok", 0.01);
+        expect(result).toBeNull();
+      });
+
+      it("should return null when only one provider is available", () => {
+        const single = [mockProvider("deepseek", true)];
+        const result = shouldExplore(config, "quick-check", single, undefined, 0.01);
+        expect(result).toBeNull();
+      });
+
+      it("should return null when exploration_rate is 0", () => {
+        const noExploreConfig = {
+          ...config,
+          classifier: { ...config.classifier, exploration_rate: 0 },
+        };
+        const result = shouldExplore(noExploreConfig, "quick-check", providers, undefined, 0.01);
+        expect(result).toBeNull();
+      });
+
+      it("should return null when random roll exceeds exploration_rate", () => {
+        // exploration_rate = 0.05, roll = 0.5 → no exploration
+        const result = shouldExplore(config, "quick-check", providers, undefined, 0.5);
+        expect(result).toBeNull();
+      });
+
+      it("should return an alternate provider when exploring", () => {
+        // exploration_rate = 0.05, roll = 0.01 → exploration triggered
+        const result = shouldExplore(config, "quick-check", providers, undefined, 0.01);
+        expect(result).not.toBeNull();
+        // quick-check primary is deepseek, so exploration should pick a non-deepseek provider
+        expect(result).not.toBe("deepseek");
+      });
+    });
+
+    it("should mark explorationRoute=true when exploring", async () => {
+      const deepseek = mockProvider("deepseek", true);
+      const grok = mockProvider("grok", true);
+      registry.register(deepseek);
+      registry.register(grok);
+
+      // Force exploration with a config that has 100% exploration rate
+      const exploreConfig = {
+        ...config,
+        classifier: { ...config.classifier, exploration_rate: 1.0 },
+      };
+
+      const result = await executeStrategy(
+        exploreConfig, registry, "single", "quick-check", "test"
+      );
+
+      expect(result.explorationRoute).toBe(true);
+      expect(result.strategy).toBe("single");
+    });
+
+    it("should mark explorationRoute=false for normal routes", async () => {
+      const deepseek = mockProvider("deepseek", true);
+      const grok = mockProvider("grok", true);
+      registry.register(deepseek);
+      registry.register(grok);
+
+      // Force no exploration with rate=0
+      const noExploreConfig = {
+        ...config,
+        classifier: { ...config.classifier, exploration_rate: 0 },
+      };
+
+      const result = await executeStrategy(
+        noExploreConfig, registry, "single", "quick-check", "test"
+      );
+
+      expect(result.explorationRoute).toBe(false);
+    });
+
+    it("should always be false for consensus strategy", async () => {
+      const deepseek = mockProvider("deepseek", true);
+      const grok = mockProvider("grok", true);
+      registry.register(deepseek);
+      registry.register(grok);
+
+      const result = await executeStrategy(config, registry, "consensus", "audit", "test");
+      expect(result.explorationRoute).toBe(false);
+    });
+
+    it("should always be false for pipeline strategy", async () => {
+      const deepseek = mockProvider("deepseek", true);
+      const grok = mockProvider("grok", true);
+      registry.register(deepseek);
+      registry.register(grok);
+
+      const result = await executeStrategy(config, registry, "pipeline", "audit", "test");
+      expect(result.explorationRoute).toBe(false);
     });
   });
 });
