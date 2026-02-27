@@ -5,3 +5,4 @@ dist/
 coverage/
 .DS_Store
 Thumbs.db
+data/routing_history.json

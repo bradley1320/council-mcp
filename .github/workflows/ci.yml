@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, feat/v2-routing]
   pull_request:
     branches: [main]
 
@@ -22,6 +22,9 @@ jobs:
         with:
           node-version: ${{ matrix.node-version }}
           cache: npm
+
+      - name: Install system dependencies for sharp
+        run: sudo apt-get update && sudo apt-get install -y libvips-dev
 
       - name: Install dependencies
         run: npm ci

@@ -1,0 +1,121 @@
+version: "2.0"
+
+# Classification thresholds
+classifier:
+  semantic_confidence_threshold: 0.40    # Above this → accept semantic router result (MiniLM cosine sim range)
+  llm_confidence_threshold: 0.70         # Above this → accept DeepSeek classification
+  fallback_strategy: "consensus"         # Below all thresholds → full consensus
+  exploration_rate: 0.05                 # 5% of medium-confidence routes go to alternate provider
+
+# Cost management
+cost:
+  auto_approve_threshold_usd: 0.15       # Below this → execute without approval
+  max_single_call_usd: 1.00              # Hard ceiling per individual call
+  consensus_always_requires_approval: false  # Set true for strict cost control
+
+# Taxonomy → Strategy mapping
+taxonomy:
+  quick-check:
+    strategy: single
+    primary_provider: deepseek
+    fallback_provider: grok
+    triggers:
+      - type: token_count
+        operator: lt
+        value: 2000
+    provider_strengths:
+      deepseek: 9.5
+      grok: 7.0
+      gemini: 6.0
+
+  code-reasoning:
+    strategy: single
+    primary_provider: grok
+    fallback_provider: deepseek
+    triggers:
+      - type: regex
+        pattern: "```[a-z]*\\n"
+      - type: keyword
+        terms: ["debug", "refactor", "function", "class", "algorithm", "compile", "runtime"]
+    provider_strengths:
+      grok: 9.0
+      deepseek: 8.5
+      gemini: 8.0
+
+  deep-research:
+    strategy: single
+    primary_provider: gemini
+    fallback_provider: grok
+    triggers:
+      - type: token_count
+        operator: gt
+        value: 50000
+    provider_strengths:
+      gemini: 9.5
+      grok: 7.5
+      deepseek: 7.0
+
+  multimodal:
+    strategy: single
+    primary_provider: gemini
+    fallback_provider: null
+    triggers:
+      - type: mime
+        pattern: "image/*"
+      - type: regex
+        pattern: "data:image/"
+      - type: keyword
+        terms: ["screenshot", "image", "photo", "diagram", "visual"]
+    provider_strengths:
+      gemini: 9.8
+      grok: 6.0
+      deepseek: 3.0
+
+  creative:
+    strategy: single
+    primary_provider: grok
+    fallback_provider: gemini
+    triggers:
+      - type: keyword
+        terms: ["brainstorm", "write", "draft", "creative", "story", "persona", "design", "ideate"]
+    provider_strengths:
+      grok: 9.2
+      gemini: 8.5
+      deepseek: 7.0
+
+  audit:
+    strategy: consensus
+    primary_provider: all
+    fallback_provider: all
+    triggers:
+      - type: command
+        pattern: "/audit"
+      - type: keyword
+        terms: ["review", "security", "vulnerability", "compliance", "audit", "bias"]
+    provider_strengths:
+      gemini: 9.0
+      grok: 9.0
+      deepseek: 8.5
+
+# Provider operational profiles
+providers:
+  deepseek:
+    cost_per_million_input: 0.14
+    cost_per_million_output: 0.28
+    avg_latency_ms: 1500
+    max_context_tokens: 128000
+    supports_vision: false
+
+  grok:
+    cost_per_million_input: 0.00    # Free credits
+    cost_per_million_output: 0.00
+    avg_latency_ms: 35000
+    max_context_tokens: 131072
+    supports_vision: true
+
+  gemini:
+    cost_per_million_input: 0.00    # Free tier
+    cost_per_million_output: 0.00
+    avg_latency_ms: 80000
+    max_context_tokens: 2000000
+    supports_vision: true

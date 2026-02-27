@@ -1,6 +1,7 @@
 import { config } from "dotenv";
 import { resolve, dirname } from "path";
 import { fileURLToPath } from "url";
+import { readFileSync } from "fs";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
@@ -10,10 +11,23 @@ import { ProviderRegistry } from "./providers/registry.js";
 import { GeminiProvider } from "./providers/gemini.js";
 import { GrokProvider } from "./providers/grok.js";
 import { DeepSeekProvider } from "./providers/deepseek.js";
+import { loadRoutingConfig } from "./config/routing-config.js";
+import { preloadModel } from "./embeddings/model-loader.js";
+import { initSemanticLayer } from "./router/semantic-layer.js";
+import { councilClassify } from "./tools/council-classify.js";
+import { councilRoute } from "./tools/council-route.js";
+import { councilPipeline } from "./tools/council-pipeline.js";
+import { buildRecord, logRecord } from "./telemetry/history-logger.js";
+import { parseHistory, analyzeHistory } from "./telemetry/history-analyzer.js";
+import { isSemanticLayerReady } from "./router/semantic-layer.js";
+import type { Strategy, ProviderName } from "./config/taxonomy.js";
 
 // Load .env from project root
 const __dirname = dirname(fileURLToPath(import.meta.url));
 config({ path: resolve(__dirname, "..", ".env") });
+
+// Load routing config
+const routingConfig = loadRoutingConfig();
 
 // Set up providers
 const registry = new ProviderRegistry();
@@ -26,8 +40,105 @@ const engine = new CouncilEngine(registry, analyzer);
 
 const server = new McpServer({
   name: "council-mcp",
-  version: "0.1.0",
+  version: "2.0.0",
 });
+
+// --- v2 Tools ---
+
+// council_classify — dry-run classification preview
+server.tool(
+  "council_classify",
+  "Classify a prompt and preview the recommended routing strategy without executing. Use this to check how the router would handle a task before committing tokens.",
+  {
+    prompt: z.string().max(50000).describe("The task to classify"),
+    context: z.string().max(50000).optional().describe("Optional supporting context"),
+  },
+  async (args) => {
+    const result = await councilClassify(routingConfig, {
+      prompt: args.prompt,
+      context: args.context,
+    });
+
+    return {
+      content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }],
+    };
+  }
+);
+
+// council_route — intelligent routing with execution
+server.tool(
+  "council_route",
+  "Intelligently route a task to the optimal provider or strategy. The system classifies the task, selects the best approach, and executes. For high-cost operations, returns a pending approval state.",
+  {
+    prompt: z.string().max(50000).describe("The task to route and execute"),
+    context: z.string().max(50000).optional().describe("Optional supporting documentation or code"),
+    focus: z.string().optional().describe("Optional focus area (e.g., 'security', 'performance')"),
+    strategy_override: z.enum(["single", "consensus", "pipeline"]).optional()
+      .describe("Force a specific strategy, bypassing the classifier"),
+    provider_override: z.enum(["gemini", "grok", "deepseek"]).optional()
+      .describe("Force a specific provider, bypassing the classifier"),
+    auto_approve: z.boolean().default(false)
+      .describe("Skip approval gate for this call (use with caution)"),
+    approval_id: z.string().uuid().optional()
+      .describe("Resume a pending approval by its ID"),
+    approved: z.boolean().optional()
+      .describe("Approve (true) or reject (false) a pending approval"),
+    override_strategy: z.enum(["single", "consensus", "pipeline"]).optional()
+      .describe("Override strategy when approving a pending request"),
+    override_provider: z.enum(["gemini", "grok", "deepseek"]).optional()
+      .describe("Override provider when approving a pending request"),
+  },
+  async (args) => {
+    const result = await councilRoute(routingConfig, registry, {
+      prompt: args.prompt,
+      context: args.context,
+      focus: args.focus,
+      strategy_override: args.strategy_override as Strategy | undefined,
+      provider_override: args.provider_override as ProviderName | undefined,
+      auto_approve: args.auto_approve,
+      approval_id: args.approval_id,
+      approved: args.approved,
+      override_strategy: args.override_strategy as Strategy | undefined,
+      override_provider: args.override_provider as ProviderName | undefined,
+    });
+
+    return {
+      content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }],
+    };
+  }
+);
+
+// council_pipeline — sequential multi-model orchestration
+server.tool(
+  "council_pipeline",
+  "Execute a sequential multi-model pipeline. Each step's output feeds into the next step's input. Use for generate→evaluate, draft→refine, or research→synthesize workflows.",
+  {
+    initial_prompt: z.string().max(50000).describe("The starting task"),
+    context: z.string().max(50000).optional().describe("Optional supporting context for all steps"),
+    steps: z.array(z.object({
+      provider: z.enum(["gemini", "grok", "deepseek"]).describe("Which provider executes this step"),
+      instruction: z.string().max(10000).describe("What this step should do with the input"),
+      inject_previous: z.boolean().default(true).describe("Include previous step's output"),
+    })).min(2).max(5).describe("Pipeline steps executed in order"),
+  },
+  async (args) => {
+    const result = await councilPipeline(routingConfig, registry, {
+      initial_prompt: args.initial_prompt,
+      context: args.context,
+      steps: args.steps.map((s) => ({
+        provider: s.provider as ProviderName,
+        instruction: s.instruction,
+        inject_previous: s.inject_previous,
+      })),
+    });
+
+    return {
+      content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }],
+    };
+  }
+);
+
+// --- v1 Tools (backward compatible) ---
 
 // council_audit — fan out a structured prompt to all providers
 server.tool(
@@ -53,11 +164,30 @@ server.tool(
       ),
   },
   async (args) => {
+    const auditStart = Date.now();
     const result = await engine.audit({
       brief: args.brief,
       focus: args.focus,
       providers: args.providers,
     });
+
+    // --- Telemetry ---
+    logRecord(buildRecord({
+      prompt: args.brief,
+      taskType: "audit",
+      classifierMethod: "override",
+      classifierConfidence: 1.0,
+      strategy: "consensus",
+      providersUsed: result.providers_responded ?? [],
+      fallbackTriggered: false,
+      explorationRoute: false,
+      humanApproved: null,
+      latencyMs: Date.now() - auditStart,
+      costUsd: 0,
+      success: (result.providers_responded?.length ?? 0) > 0,
+      agreementScore: null,
+      responseText: JSON.stringify(result.consensus ?? []),
+    }));
 
     return {
       content: [
@@ -70,28 +200,75 @@ server.tool(
   }
 );
 
-// council_status — show provider availability
+// council_status — show provider availability and router health
 server.tool(
   "council_status",
-  "Check which LLM providers are currently available for council audits.",
+  "Check provider availability, classifier layer health, routing history stats, and router configuration.",
   async () => {
     const allProviders = registry.getAllProviders();
     const available = await registry.getAvailableProviders();
     const availableNames = new Set(available.map((p) => p.name));
 
-    const status = allProviders.map((p) => ({
+    const providerStatus = allProviders.map((p) => ({
       name: p.name,
       available: availableNames.has(p.name),
     }));
+
+    // Classifier layer health
+    const classifierHealth = {
+      heuristic: { status: "ready" as const },
+      semantic: {
+        status: isSemanticLayerReady() ? "ready" as const : "unavailable" as const,
+      },
+      llm: {
+        status: process.env["DEEPSEEK_API_KEY"] ? "ready" as const : "no_api_key" as const,
+      },
+    };
+
+    // Routing history stats
+    let historyStats: {
+      totalRecords: number;
+      dateRange: { earliest: string; latest: string } | null;
+      recentSuccessRate: number | null;
+    } = { totalRecords: 0, dateRange: null, recentSuccessRate: null };
+
+    try {
+      const historyPath = resolve(__dirname, "..", "data", "routing_history.json");
+      const content = readFileSync(historyPath, "utf8");
+      const records = parseHistory(content);
+      if (records.length > 0) {
+        const analysis = analyzeHistory(records);
+        const recent = records.slice(-100);
+        const successCount = recent.filter((r) => r.success).length;
+        historyStats = {
+          totalRecords: analysis.totalRecords,
+          dateRange: analysis.dateRange,
+          recentSuccessRate: recent.length > 0 ? successCount / recent.length : null,
+        };
+      }
+    } catch {
+      // No history file yet — that's fine
+    }
+
+    // Router config summary
+    const routerConfig = {
+      version: routingConfig.version,
+      exploration_rate: routingConfig.classifier.exploration_rate,
+      auto_approve_threshold_usd: routingConfig.cost.auto_approve_threshold_usd,
+      fallback_strategy: routingConfig.classifier.fallback_strategy,
+    };
 
     return {
       content: [
         {
           type: "text" as const,
           text: JSON.stringify({
-            providers: status,
+            providers: providerStatus,
             available_count: available.length,
             total_count: allProviders.length,
+            classifier: classifierHealth,
+            history: historyStats,
+            router_config: routerConfig,
           }, null, 2),
         },
       ],
@@ -100,8 +277,33 @@ server.tool(
 );
 
 async function main(): Promise<void> {
+  // Initialize semantic layer (non-blocking — server starts immediately)
+  initializeSemanticLayer().catch((err) => {
+    console.warn("[council] Semantic layer failed to initialize:", err instanceof Error ? err.message : String(err));
+    console.warn("[council] Classification will fall back to heuristic + LLM layers.");
+  });
+
   const transport = new StdioServerTransport();
   await server.connect(transport);
+}
+
+/**
+ * Load the embedding model and reference vectors for the semantic classifier.
+ * Runs in the background — the server is usable immediately without it.
+ */
+async function initializeSemanticLayer(): Promise<void> {
+  const embeddingsPath = resolve(__dirname, "..", "config", "reference_embeddings.json");
+
+  try {
+    const raw = readFileSync(embeddingsPath, "utf8");
+    const referenceData = JSON.parse(raw);
+    initSemanticLayer(referenceData);
+  } catch (err) {
+    console.warn("[council] Could not load reference embeddings:", err instanceof Error ? err.message : String(err));
+    return;
+  }
+
+  await preloadModel();
 }
 
 main().catch((error: unknown) => {
