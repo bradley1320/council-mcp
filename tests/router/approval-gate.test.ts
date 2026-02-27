@@ -294,6 +294,136 @@ describe("ApprovalGate", () => {
     });
   });
 
+  describe("override validation (security)", () => {
+    it("should reject invalid strategy override", () => {
+      const approval = createPendingApproval(
+        makeClassification(),
+        makeCostEstimate(),
+        "single",
+        ["deepseek"],
+        "test prompt"
+      );
+
+      const resolved = resolvePendingApproval(approval.approvalId, {
+        decision: "override",
+        overrideStrategy: "invalid-strategy" as any,
+      });
+
+      // Should reject — approval stays in store
+      expect(resolved).toBeNull();
+      // Approval should NOT have been consumed
+      expect(getPendingApproval(approval.approvalId)).not.toBeNull();
+    });
+
+    it("should reject invalid provider override", () => {
+      const approval = createPendingApproval(
+        makeClassification(),
+        makeCostEstimate(),
+        "single",
+        ["deepseek"],
+        "test prompt"
+      );
+
+      const resolved = resolvePendingApproval(approval.approvalId, {
+        decision: "override",
+        overrideProvider: "unknown-provider" as any,
+      });
+
+      expect(resolved).toBeNull();
+      expect(getPendingApproval(approval.approvalId)).not.toBeNull();
+    });
+
+    it("should accept valid strategy overrides", () => {
+      for (const strategy of ["single", "consensus", "pipeline"] as const) {
+        const approval = createPendingApproval(
+          makeClassification(),
+          makeCostEstimate(),
+          "single",
+          ["deepseek"],
+          "test"
+        );
+        const resolved = resolvePendingApproval(approval.approvalId, {
+          decision: "override",
+          overrideStrategy: strategy,
+        });
+        expect(resolved).not.toBeNull();
+        expect(resolved!.strategy).toBe(strategy);
+      }
+    });
+
+    it("should accept valid provider overrides", () => {
+      for (const provider of ["gemini", "grok", "deepseek"] as const) {
+        const approval = createPendingApproval(
+          makeClassification(),
+          makeCostEstimate(),
+          "single",
+          ["deepseek"],
+          "test"
+        );
+        const resolved = resolvePendingApproval(approval.approvalId, {
+          decision: "override",
+          overrideProvider: provider,
+        });
+        expect(resolved).not.toBeNull();
+        expect(resolved!.providers).toEqual([provider]);
+      }
+    });
+  });
+
+  describe("pending approval cap (security)", () => {
+    it("should throw when exceeding max pending approvals", () => {
+      // Create 50 approvals (the cap)
+      for (let i = 0; i < 50; i++) {
+        createPendingApproval(
+          makeClassification(),
+          makeCostEstimate(),
+          "single",
+          ["deepseek"],
+          `prompt-${i}`
+        );
+      }
+
+      expect(getPendingApprovalCount()).toBe(50);
+
+      // The 51st should throw
+      expect(() =>
+        createPendingApproval(
+          makeClassification(),
+          makeCostEstimate(),
+          "single",
+          ["deepseek"],
+          "one-too-many"
+        )
+      ).toThrow(/Too many pending approvals/);
+    });
+
+    it("should allow new approvals after expired ones are pruned", () => {
+      // Fill to cap
+      for (let i = 0; i < 50; i++) {
+        createPendingApproval(
+          makeClassification(),
+          makeCostEstimate(),
+          "single",
+          ["deepseek"],
+          `prompt-${i}`
+        );
+      }
+
+      // Expire all
+      vi.advanceTimersByTime(5 * 60 * 1000 + 1);
+
+      // Should succeed — expired ones get pruned on create
+      const approval = createPendingApproval(
+        makeClassification(),
+        makeCostEstimate(),
+        "single",
+        ["deepseek"],
+        "fresh-after-expiry"
+      );
+      expect(approval.approvalId).toBeDefined();
+    });
+  });
+
   describe("approval expiry", () => {
     it("should expire pending approval after 5 minutes", () => {
       const approval = createPendingApproval(

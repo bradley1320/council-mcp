@@ -17,9 +17,11 @@
 import { randomUUID } from "crypto";
 import type { RoutingConfig } from "../config/routing-config.js";
 import type { ClassificationResult, Strategy, ProviderName } from "../config/taxonomy.js";
+import { Strategies, ProviderNames } from "../config/taxonomy.js";
 import type { CostEstimate } from "./cost-estimator.js";
 
 const APPROVAL_EXPIRY_MS = 5 * 60 * 1000; // 5 minutes
+const MAX_PENDING_APPROVALS = 50; // Prevent memory exhaustion from approval flooding
 
 export interface ApprovalCheck {
   requiresApproval: boolean;
@@ -100,6 +102,13 @@ export function createPendingApproval(
   // Clean up expired approvals
   pruneExpired();
 
+  // Prevent memory exhaustion from approval flooding
+  if (pendingApprovals.size >= MAX_PENDING_APPROVALS) {
+    throw new Error(
+      `Too many pending approvals (${MAX_PENDING_APPROVALS}). Resolve or wait for existing approvals to expire.`
+    );
+  }
+
   const now = Date.now();
   const approval: PendingApproval = {
     approvalId: randomUUID(),
@@ -141,9 +150,17 @@ export function resolvePendingApproval(
     return null;
   }
 
+  // Validate overrides before applying
+  if (resolution.overrideStrategy && !Strategies.includes(resolution.overrideStrategy)) {
+    return null; // Invalid strategy override — reject silently
+  }
+  if (resolution.overrideProvider && !ProviderNames.includes(resolution.overrideProvider)) {
+    return null; // Invalid provider override — reject silently
+  }
+
   pendingApprovals.delete(approvalId);
 
-  // Apply overrides if provided
+  // Apply validated overrides
   if (resolution.overrideStrategy) {
     approval.strategy = resolution.overrideStrategy;
   }

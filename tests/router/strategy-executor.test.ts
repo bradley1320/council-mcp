@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { resolve, dirname } from "path";
 import { fileURLToPath } from "url";
 import { loadRoutingConfig } from "../../src/config/routing-config.js";
@@ -294,6 +294,54 @@ describe("StrategyExecutor", () => {
       );
 
       expect(result.responses[0].response).toBe("has-context");
+    });
+  });
+
+  describe("timeout bounds (security)", () => {
+    const originalTimeout = process.env["COUNCIL_TIMEOUT_MS"];
+
+    afterEach(() => {
+      if (originalTimeout !== undefined) {
+        process.env["COUNCIL_TIMEOUT_MS"] = originalTimeout;
+      } else {
+        delete process.env["COUNCIL_TIMEOUT_MS"];
+      }
+    });
+
+    it("should clamp excessively high timeout to 300 seconds", async () => {
+      process.env["COUNCIL_TIMEOUT_MS"] = "999999999";
+      const deepseek: Provider = {
+        name: "deepseek",
+        isAvailable: vi.fn().mockResolvedValue(true),
+        query: vi.fn().mockImplementation(async (_prompt: string, timeoutMs: number) => ({
+          provider: "deepseek",
+          response: `timeout=${timeoutMs}`,
+          latencyMs: 100,
+          status: "success" as const,
+        })),
+      };
+      registry.register(deepseek);
+
+      const result = await executeStrategy(config, registry, "single", "quick-check", "test");
+      expect(result.responses[0].response).toBe("timeout=300000");
+    });
+
+    it("should clamp excessively low timeout to 1 second", async () => {
+      process.env["COUNCIL_TIMEOUT_MS"] = "1";
+      const deepseek: Provider = {
+        name: "deepseek",
+        isAvailable: vi.fn().mockResolvedValue(true),
+        query: vi.fn().mockImplementation(async (_prompt: string, timeoutMs: number) => ({
+          provider: "deepseek",
+          response: `timeout=${timeoutMs}`,
+          latencyMs: 100,
+          status: "success" as const,
+        })),
+      };
+      registry.register(deepseek);
+
+      const result = await executeStrategy(config, registry, "single", "quick-check", "test");
+      expect(result.responses[0].response).toBe("timeout=1000");
     });
   });
 
