@@ -23,8 +23,8 @@ jobs:
           node-version: ${{ matrix.node-version }}
           cache: npm
 
-      - name: Install sharp system dependencies
-        run: sudo apt-get install -y libvips-dev
+      - name: Install system dependencies for sharp
+        run: sudo apt-get update && sudo apt-get install -y libvips-dev
 
       - name: Install dependencies
         run: npm ci
