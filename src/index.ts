@@ -18,6 +18,8 @@ import { councilClassify } from "./tools/council-classify.js";
 import { councilRoute } from "./tools/council-route.js";
 import { councilPipeline } from "./tools/council-pipeline.js";
 import { buildRecord, logRecord } from "./telemetry/history-logger.js";
+import { parseHistory, analyzeHistory } from "./telemetry/history-analyzer.js";
+import { isSemanticLayerReady } from "./router/semantic-layer.js";
 import type { Strategy, ProviderName } from "./config/taxonomy.js";
 
 // Load .env from project root
@@ -198,28 +200,75 @@ server.tool(
   }
 );
 
-// council_status — show provider availability
+// council_status — show provider availability and router health
 server.tool(
   "council_status",
-  "Check which LLM providers are currently available for council audits.",
+  "Check provider availability, classifier layer health, routing history stats, and router configuration.",
   async () => {
     const allProviders = registry.getAllProviders();
     const available = await registry.getAvailableProviders();
     const availableNames = new Set(available.map((p) => p.name));
 
-    const status = allProviders.map((p) => ({
+    const providerStatus = allProviders.map((p) => ({
       name: p.name,
       available: availableNames.has(p.name),
     }));
+
+    // Classifier layer health
+    const classifierHealth = {
+      heuristic: { status: "ready" as const },
+      semantic: {
+        status: isSemanticLayerReady() ? "ready" as const : "unavailable" as const,
+      },
+      llm: {
+        status: process.env["DEEPSEEK_API_KEY"] ? "ready" as const : "no_api_key" as const,
+      },
+    };
+
+    // Routing history stats
+    let historyStats: {
+      totalRecords: number;
+      dateRange: { earliest: string; latest: string } | null;
+      recentSuccessRate: number | null;
+    } = { totalRecords: 0, dateRange: null, recentSuccessRate: null };
+
+    try {
+      const historyPath = resolve(__dirname, "..", "data", "routing_history.json");
+      const content = readFileSync(historyPath, "utf8");
+      const records = parseHistory(content);
+      if (records.length > 0) {
+        const analysis = analyzeHistory(records);
+        const recent = records.slice(-100);
+        const successCount = recent.filter((r) => r.success).length;
+        historyStats = {
+          totalRecords: analysis.totalRecords,
+          dateRange: analysis.dateRange,
+          recentSuccessRate: recent.length > 0 ? successCount / recent.length : null,
+        };
+      }
+    } catch {
+      // No history file yet — that's fine
+    }
+
+    // Router config summary
+    const routerConfig = {
+      version: routingConfig.version,
+      exploration_rate: routingConfig.classifier.exploration_rate,
+      auto_approve_threshold_usd: routingConfig.cost.auto_approve_threshold_usd,
+      fallback_strategy: routingConfig.classifier.fallback_strategy,
+    };
 
     return {
       content: [
         {
           type: "text" as const,
           text: JSON.stringify({
-            providers: status,
+            providers: providerStatus,
             available_count: available.length,
             total_count: allProviders.length,
+            classifier: classifierHealth,
+            history: historyStats,
+            router_config: routerConfig,
           }, null, 2),
         },
       ],

@@ -9,6 +9,11 @@ import { executeStrategy, shouldExplore } from "../../src/router/strategy-execut
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const configPath = resolve(__dirname, "..", "..", "config", "routing_config.yaml");
 const config = loadRoutingConfig(configPath);
+// Deterministic config with no exploration for primary routing tests
+const deterministicConfig = {
+  ...config,
+  classifier: { ...config.classifier, exploration_rate: 0 },
+};
 
 function mockProvider(
   name: string,
@@ -51,7 +56,7 @@ describe("StrategyExecutor", () => {
 
   describe("single strategy", () => {
     it("should route to primary provider for category", async () => {
-      // quick-check primary is deepseek
+      // quick-check primary is deepseek (use deterministic config to avoid exploration)
       const deepseek = mockProvider("deepseek", true, { response: "quick answer" });
       const grok = mockProvider("grok", true);
       const gemini = mockProvider("gemini", true);
@@ -59,7 +64,7 @@ describe("StrategyExecutor", () => {
       registry.register(grok);
       registry.register(gemini);
 
-      const result = await executeStrategy(config, registry, "single", "quick-check", "test");
+      const result = await executeStrategy(deterministicConfig, registry, "single", "quick-check", "test");
 
       expect(result.strategy).toBe("single");
       expect(result.responses).toHaveLength(1);
@@ -77,7 +82,7 @@ describe("StrategyExecutor", () => {
       registry.register(grok);
       registry.register(gemini);
 
-      const result = await executeStrategy(config, registry, "single", "quick-check", "test");
+      const result = await executeStrategy(deterministicConfig, registry, "single", "quick-check", "test");
 
       expect(result.responses).toHaveLength(1);
       expect(result.responses[0].provider).toBe("grok");
@@ -92,7 +97,7 @@ describe("StrategyExecutor", () => {
       registry.register(grok);
       registry.register(gemini);
 
-      const result = await executeStrategy(config, registry, "single", "quick-check", "test");
+      const result = await executeStrategy(deterministicConfig, registry, "single", "quick-check", "test");
 
       expect(result.responses).toHaveLength(1);
       expect(result.responses[0].provider).toBe("gemini");
@@ -107,7 +112,7 @@ describe("StrategyExecutor", () => {
       registry.register(grok);
       registry.register(gemini);
 
-      const result = await executeStrategy(config, registry, "single", "quick-check", "test");
+      const result = await executeStrategy(deterministicConfig, registry, "single", "quick-check", "test");
 
       expect(result.responses).toHaveLength(0);
       expect(result.fallbackTriggered).toBe(true);
@@ -121,7 +126,7 @@ describe("StrategyExecutor", () => {
       registry.register(grok);
       registry.register(gemini);
 
-      const result = await executeStrategy(config, registry, "single", "code-reasoning", "test");
+      const result = await executeStrategy(deterministicConfig, registry, "single", "code-reasoning", "test");
 
       expect(result.responses[0].provider).toBe("grok");
     });
@@ -134,7 +139,7 @@ describe("StrategyExecutor", () => {
       registry.register(grok);
       registry.register(gemini);
 
-      const result = await executeStrategy(config, registry, "single", "deep-research", "test");
+      const result = await executeStrategy(deterministicConfig, registry, "single", "deep-research", "test");
 
       expect(result.responses[0].provider).toBe("gemini");
     });
@@ -145,7 +150,7 @@ describe("StrategyExecutor", () => {
       registry.register(deepseek);
       registry.register(grok);
 
-      const result = await executeStrategy(config, registry, "single", "quick-check", "test");
+      const result = await executeStrategy(deterministicConfig, registry, "single", "quick-check", "test");
 
       expect(result.responses[0].provider).toBe("grok");
       expect(result.fallbackTriggered).toBe(true);
