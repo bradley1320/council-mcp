@@ -12,7 +12,7 @@ export const CouncilAuditOutput = z.object({
   ),
   disagreements: z.array(z.object({
     topic: z.string(),
-    positions: z.record(z.string()),
+    positions: z.record(z.string(), z.string()),
   })).describe(
     "Points where providers give conflicting advice"
   ),

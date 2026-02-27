@@ -161,7 +161,7 @@ describe("GeminiProvider", () => {
     });
 
     it("should pass GEMINI_MODEL env var as -m flag", async () => {
-      process.env["GEMINI_MODEL"] = "gemini-2.0-flash";
+      vi.stubEnv("GEMINI_MODEL", "gemini-2.0-flash");
       const proc = createMockChildProcess();
       vi.mocked(child_process.spawn).mockReturnValue(proc as never);
 
@@ -176,13 +176,13 @@ describe("GeminiProvider", () => {
 
       await promise;
 
-      const spawnArgs = vi.mocked(child_process.spawn).mock.calls[0]![1] as string[];
+      const spawnArgs = vi.mocked(child_process.spawn).mock.lastCall![1] as string[];
       expect(spawnArgs).toContain("-m");
       expect(spawnArgs).toContain("gemini-2.0-flash");
       expect(spawnArgs).toContain("-p");
       expect(spawnArgs).toContain("test prompt");
 
-      delete process.env["GEMINI_MODEL"];
+      vi.unstubAllEnvs();
     });
   });
 });
