@@ -36,6 +36,8 @@ function getTimeoutMs(): number {
 
 /**
  * Execute a strategy for the classified prompt.
+ *
+ * @param providerOverride If set, forces single strategy to use this provider instead of config's primary.
  */
 export async function executeStrategy(
   config: RoutingConfig,
@@ -43,13 +45,14 @@ export async function executeStrategy(
   strategy: Strategy,
   category: TaskCategory,
   prompt: string,
-  context?: string
+  context?: string,
+  providerOverride?: ProviderName
 ): Promise<ExecutionResult> {
   const fullPrompt = context ? `${prompt}\n\nContext:\n${context}` : prompt;
 
   switch (strategy) {
     case "single":
-      return executeSingle(config, registry, category, fullPrompt);
+      return executeSingle(config, registry, category, fullPrompt, providerOverride);
     case "consensus":
       return executeConsensus(registry, fullPrompt);
     case "pipeline":
@@ -65,7 +68,8 @@ async function executeSingle(
   config: RoutingConfig,
   registry: ProviderRegistry,
   category: TaskCategory,
-  prompt: string
+  prompt: string,
+  providerOverride?: ProviderName
 ): Promise<ExecutionResult> {
   const start = Date.now();
   const timeoutMs = getTimeoutMs();
@@ -83,8 +87,8 @@ async function executeSingle(
   const available = await registry.getAvailableProviders();
   const availableMap = new Map(available.map((p) => [p.name, p]));
 
-  // Try primary provider
-  const primaryName = categoryConfig.primary_provider;
+  // Try primary provider (override takes precedence)
+  const primaryName = providerOverride ?? categoryConfig.primary_provider;
   if (primaryName !== "all") {
     const primary = availableMap.get(primaryName);
     if (primary) {
