@@ -6,4 +6,3 @@ coverage/
 .DS_Store
 Thumbs.db
 data/routing_history.json
-config/reference_embeddings.json

@@ -48,7 +48,7 @@ describe("loadRoutingConfig", () => {
   it("should validate classifier thresholds", () => {
     const configPath = resolve(__dirname, "..", "..", "config", "routing_config.yaml");
     const config = loadRoutingConfig(configPath);
-    expect(config.classifier.semantic_confidence_threshold).toBe(0.85);
+    expect(config.classifier.semantic_confidence_threshold).toBe(0.40);
     expect(config.classifier.llm_confidence_threshold).toBe(0.70);
     expect(config.classifier.fallback_strategy).toBe("consensus");
     expect(config.classifier.exploration_rate).toBe(0.05);

@@ -2,7 +2,7 @@ version: "2.0"
 
 # Classification thresholds
 classifier:
-  semantic_confidence_threshold: 0.85    # Above this → accept semantic router result
+  semantic_confidence_threshold: 0.40    # Above this → accept semantic router result (MiniLM cosine sim range)
   llm_confidence_threshold: 0.70         # Above this → accept DeepSeek classification
   fallback_strategy: "consensus"         # Below all thresholds → full consensus
   exploration_rate: 0.05                 # 5% of medium-confidence routes go to alternate provider
