@@ -16,6 +16,7 @@ import { preloadModel } from "./embeddings/model-loader.js";
 import { initSemanticLayer } from "./router/semantic-layer.js";
 import { councilClassify } from "./tools/council-classify.js";
 import { councilRoute } from "./tools/council-route.js";
+import { councilPipeline } from "./tools/council-pipeline.js";
 import type { Strategy, ProviderName } from "./config/taxonomy.js";
 
 // Load .env from project root
@@ -96,6 +97,36 @@ server.tool(
       approved: args.approved,
       override_strategy: args.override_strategy as Strategy | undefined,
       override_provider: args.override_provider as ProviderName | undefined,
+    });
+
+    return {
+      content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }],
+    };
+  }
+);
+
+// council_pipeline — sequential multi-model orchestration
+server.tool(
+  "council_pipeline",
+  "Execute a sequential multi-model pipeline. Each step's output feeds into the next step's input. Use for generate→evaluate, draft→refine, or research→synthesize workflows.",
+  {
+    initial_prompt: z.string().max(50000).describe("The starting task"),
+    context: z.string().max(50000).optional().describe("Optional supporting context for all steps"),
+    steps: z.array(z.object({
+      provider: z.enum(["gemini", "grok", "deepseek"]).describe("Which provider executes this step"),
+      instruction: z.string().max(10000).describe("What this step should do with the input"),
+      inject_previous: z.boolean().default(true).describe("Include previous step's output"),
+    })).min(2).max(5).describe("Pipeline steps executed in order"),
+  },
+  async (args) => {
+    const result = await councilPipeline(routingConfig, registry, {
+      initial_prompt: args.initial_prompt,
+      context: args.context,
+      steps: args.steps.map((s) => ({
+        provider: s.provider as ProviderName,
+        instruction: s.instruction,
+        inject_previous: s.inject_previous,
+      })),
     });
 
     return {
