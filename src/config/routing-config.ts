@@ -57,6 +57,7 @@ const ProviderProfileSchema = z.object({
   avg_latency_ms: z.number().min(0),
   max_context_tokens: z.number().min(0),
   supports_vision: z.boolean(),
+  default_timeout_ms: z.number().min(1000).max(300000).optional(),
 });
 
 export type ProviderProfile = z.infer<typeof ProviderProfileSchema>;
@@ -76,6 +77,13 @@ const RoutingConfigSchema = z.object({
   }),
   taxonomy: z.record(z.enum(TaskCategories), TaxonomyCategorySchema),
   providers: z.record(z.enum(ProviderNames), ProviderProfileSchema),
+  circuit_breaker: z.object({
+    failure_threshold: z.number().int().min(1).default(3),
+    recovery_cooldown_ms: z.number().min(1000).default(60000),
+  }).optional().default({ failure_threshold: 3, recovery_cooldown_ms: 60000 }),
+  consensus: z.object({
+    min_providers: z.number().int().min(1).default(2),
+  }).optional().default({ min_providers: 2 }),
 });
 
 export type RoutingConfig = z.infer<typeof RoutingConfigSchema>;

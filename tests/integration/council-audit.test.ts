@@ -134,9 +134,9 @@ describe("council_audit integration", () => {
   });
 
   it("should respect provider filtering", async () => {
-    registry.register(createMockProvider("gemini", "Gemini response"));
-    registry.register(createMockProvider("grok", "Grok response"));
-    registry.register(createMockProvider("deepseek", "DeepSeek response"));
+    registry.register(createMockProvider("gemini", "Gemini response: This is a detailed analysis of the code with thorough findings and recommendations."));
+    registry.register(createMockProvider("grok", "Grok response: This is a comprehensive review with multiple findings and actionable suggestions."));
+    registry.register(createMockProvider("deepseek", "DeepSeek response: The code has been thoroughly analyzed and here are the detailed results."));
 
     const result = await engine.audit({
       brief: "Quick check",
@@ -145,12 +145,13 @@ describe("council_audit integration", () => {
     });
 
     expect(result.providers_queried).toEqual(["gemini"]);
+    // After junk filtering, "Gemini response..." should pass (>50 chars)
     expect(result.raw_responses).toHaveLength(1);
     expect(result.raw_responses[0]!.provider).toBe("gemini");
   });
 
   it("should include metadata with timing and timestamp", async () => {
-    registry.register(createMockProvider("gemini", "Test response"));
+    registry.register(createMockProvider("gemini", "Test response: A comprehensive analysis covering all aspects of the given code for review"));
 
     const before = new Date().toISOString();
     const result = await engine.audit({

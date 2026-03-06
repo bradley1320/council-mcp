@@ -18,6 +18,13 @@ export const CouncilAuditInput = z.object({
     .describe(
       "Specific providers to query. If omitted, queries all available providers."
     ),
+  roles: z.record(z.enum(["gemini", "grok", "deepseek"]), z.string().max(5000))
+    .optional()
+    .describe(
+      "Optional per-provider system prompts. Map of provider name to role instruction."
+    ),
+  claude_analysis: z.string().max(50000).optional()
+    .describe("Claude Code's own analysis to include as a 4th council member in consensus scoring"),
 });
 
 export type CouncilAuditInput = z.infer<typeof CouncilAuditInput>;

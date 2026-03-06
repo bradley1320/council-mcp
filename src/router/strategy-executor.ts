@@ -12,6 +12,8 @@ import type { RoutingConfig } from "../config/routing-config.js";
 import type { TaskCategory, ProviderName, Strategy } from "../config/taxonomy.js";
 import { ProviderNames } from "../config/taxonomy.js";
 import { ConsensusAnalyzer } from "../consensus-analyzer.js";
+import type { CircuitBreaker } from "./circuit-breaker.js";
+import { filterJunkResponses } from "../utils/response-filter.js";
 
 export interface ExecutionResult {
   strategy: Strategy;
@@ -24,21 +26,45 @@ export interface ExecutionResult {
   fallbackTriggered: boolean;
   explorationRoute: boolean;
   totalLatencyMs: number;
+  filteredResponses?: Array<{ provider: string; reason: string }>;
+  degraded?: boolean;
+  degradedReason?: string;
 }
 
 const DEFAULT_TIMEOUT_MS = 120_000;
 const MIN_TIMEOUT_MS = 1_000;
 const MAX_TIMEOUT_MS = 300_000;
 
-function getTimeoutMs(): number {
-  const raw = parseInt(process.env["COUNCIL_TIMEOUT_MS"] ?? "", 10) || DEFAULT_TIMEOUT_MS;
-  return Math.min(Math.max(raw, MIN_TIMEOUT_MS), MAX_TIMEOUT_MS);
+/**
+ * Get the timeout for a specific provider.
+ * Resolution: env COUNCIL_TIMEOUT_MS override > per-provider config > 120s default.
+ */
+export function getTimeoutForProvider(config: RoutingConfig, providerName: string): number {
+  const envTimeout = parseInt(process.env["COUNCIL_TIMEOUT_MS"] ?? "", 10);
+  if (!isNaN(envTimeout) && envTimeout > 0) {
+    return Math.min(Math.max(envTimeout, MIN_TIMEOUT_MS), MAX_TIMEOUT_MS);
+  }
+  const profile = config.providers[providerName as ProviderName];
+  if (profile?.default_timeout_ms) {
+    return Math.min(Math.max(profile.default_timeout_ms, MIN_TIMEOUT_MS), MAX_TIMEOUT_MS);
+  }
+  return DEFAULT_TIMEOUT_MS;
+}
+
+/**
+ * Apply a role prompt to a provider's prompt if one is defined.
+ */
+function applyRole(prompt: string, providerName: string, roles?: Record<string, string>): string {
+  const role = roles?.[providerName];
+  return role ? `${role}\n\n${prompt}` : prompt;
 }
 
 /**
  * Execute a strategy for the classified prompt.
  *
  * @param providerOverride If set, forces single strategy to use this provider instead of config's primary.
+ * @param circuitBreaker Optional circuit breaker for provider health tracking.
+ * @param roles Optional per-provider system prompts.
  */
 export async function executeStrategy(
   config: RoutingConfig,
@@ -47,17 +73,20 @@ export async function executeStrategy(
   category: TaskCategory,
   prompt: string,
   context?: string,
-  providerOverride?: ProviderName
+  providerOverride?: ProviderName,
+  circuitBreaker?: CircuitBreaker,
+  roles?: Record<string, string>,
+  claudeAnalysis?: string
 ): Promise<ExecutionResult> {
   const fullPrompt = context ? `${prompt}\n\nContext:\n${context}` : prompt;
 
   switch (strategy) {
     case "single":
-      return executeSingle(config, registry, category, fullPrompt, providerOverride);
+      return executeSingle(config, registry, category, fullPrompt, providerOverride, circuitBreaker, roles);
     case "consensus":
-      return executeConsensus(registry, fullPrompt);
+      return executeConsensus(config, registry, fullPrompt, circuitBreaker, roles, claudeAnalysis);
     case "pipeline":
-      return executePipeline(config, registry, category, fullPrompt);
+      return executePipeline(config, registry, category, fullPrompt, circuitBreaker, roles);
   }
 }
 
@@ -107,10 +136,11 @@ async function executeSingle(
   registry: ProviderRegistry,
   category: TaskCategory,
   prompt: string,
-  providerOverride?: ProviderName
+  providerOverride?: ProviderName,
+  circuitBreaker?: CircuitBreaker,
+  roles?: Record<string, string>
 ): Promise<ExecutionResult> {
   const start = Date.now();
-  const timeoutMs = getTimeoutMs();
   const categoryConfig = config.taxonomy[category];
 
   if (!categoryConfig) {
@@ -135,7 +165,9 @@ async function executeSingle(
   if (primaryName !== "all") {
     const primary = availableMap.get(primaryName);
     if (primary) {
-      const response = await safeQuery(primary, prompt, timeoutMs);
+      const timeoutMs = getTimeoutForProvider(config, primary.name);
+      const rolePrompt = applyRole(prompt, primary.name, roles);
+      const response = await safeQuery(primary, rolePrompt, timeoutMs, circuitBreaker);
       if (response.status === "success") {
         return {
           strategy: "single",
@@ -153,7 +185,9 @@ async function executeSingle(
   if (fallbackName && fallbackName !== "all" && fallbackName !== primaryName) {
     const fallback = availableMap.get(fallbackName);
     if (fallback) {
-      const response = await safeQuery(fallback, prompt, timeoutMs);
+      const timeoutMs = getTimeoutForProvider(config, fallback.name);
+      const rolePrompt = applyRole(prompt, fallback.name, roles);
+      const response = await safeQuery(fallback, rolePrompt, timeoutMs, circuitBreaker);
       if (response.status === "success") {
         return {
           strategy: "single",
@@ -169,7 +203,9 @@ async function executeSingle(
   // Both failed — try any remaining available provider
   for (const provider of available) {
     if (provider.name === primaryName || provider.name === fallbackName) continue;
-    const response = await safeQuery(provider, prompt, timeoutMs);
+    const timeoutMs = getTimeoutForProvider(config, provider.name);
+    const rolePrompt = applyRole(prompt, provider.name, roles);
+    const response = await safeQuery(provider, rolePrompt, timeoutMs, circuitBreaker);
     if (response.status === "success") {
       return {
         strategy: "single",
@@ -193,14 +229,17 @@ async function executeSingle(
 
 /**
  * Consensus strategy: fan out to all available providers in parallel.
- * Runs consensus analysis on the results.
+ * Runs consensus analysis on the results after junk filtering.
  */
 async function executeConsensus(
+  config: RoutingConfig,
   registry: ProviderRegistry,
-  prompt: string
+  prompt: string,
+  circuitBreaker?: CircuitBreaker,
+  roles?: Record<string, string>,
+  claudeAnalysis?: string
 ): Promise<ExecutionResult> {
   const start = Date.now();
-  const timeoutMs = getTimeoutMs();
   const available = await registry.getAvailableProviders();
 
   if (available.length === 0) {
@@ -211,30 +250,61 @@ async function executeConsensus(
       fallbackTriggered: false,
       explorationRoute: false,
       totalLatencyMs: Date.now() - start,
+      degraded: true,
+      degradedReason: "No providers available",
     };
   }
 
   const results = await Promise.allSettled(
-    available.map((p) => safeQuery(p, prompt, timeoutMs))
+    available.map((p) => {
+      const timeoutMs = getTimeoutForProvider(config, p.name);
+      const rolePrompt = applyRole(prompt, p.name, roles);
+      return safeQuery(p, rolePrompt, timeoutMs, circuitBreaker);
+    })
   );
 
-  const responses: ProviderResponse[] = [];
+  const successResponses: ProviderResponse[] = [];
   for (const result of results) {
     if (result.status === "fulfilled" && result.value.status === "success") {
-      responses.push(result.value);
+      successResponses.push(result.value);
     }
   }
 
+  // Inject Claude's analysis as a 4th council member (before junk filtering)
+  if (claudeAnalysis) {
+    successResponses.push({
+      provider: "claude",
+      response: claudeAnalysis,
+      latencyMs: 0,
+      status: "success",
+    });
+  }
+
+  // Filter junk responses before consensus analysis
+  const { valid, filtered } = filterJunkResponses(successResponses);
+
   const analyzer = new ConsensusAnalyzer();
-  const analysis = analyzer.analyze(responses);
+  const analysis = analyzer.analyze(valid);
+
+  // Check minimum provider threshold
+  const minProviders = config.consensus?.min_providers ?? 2;
+  const isDegraded = valid.length < minProviders;
+  const degradedReason = isDegraded
+    ? `Only ${valid.length} of ${minProviders} required providers returned valid responses`
+    : undefined;
 
   return {
     strategy: "consensus",
-    responses,
+    responses: valid,
     consensus: analysis,
     fallbackTriggered: false,
     explorationRoute: false,
     totalLatencyMs: Date.now() - start,
+    filteredResponses: filtered.length > 0
+      ? filtered.map((f) => ({ provider: f.response.provider, reason: f.reason }))
+      : undefined,
+    degraded: isDegraded || undefined,
+    degradedReason,
   };
 }
 
@@ -246,10 +316,11 @@ async function executePipeline(
   config: RoutingConfig,
   registry: ProviderRegistry,
   category: TaskCategory,
-  prompt: string
+  prompt: string,
+  circuitBreaker?: CircuitBreaker,
+  roles?: Record<string, string>
 ): Promise<ExecutionResult> {
   const start = Date.now();
-  const timeoutMs = getTimeoutMs();
   const available = await registry.getAvailableProviders();
 
   if (available.length === 0) {
@@ -270,7 +341,9 @@ async function executePipeline(
   let currentPrompt = prompt;
 
   for (const provider of ranked) {
-    const response = await safeQuery(provider, currentPrompt, timeoutMs);
+    const timeoutMs = getTimeoutForProvider(config, provider.name);
+    const rolePrompt = applyRole(currentPrompt, provider.name, roles);
+    const response = await safeQuery(provider, rolePrompt, timeoutMs, circuitBreaker);
     responses.push(response);
 
     if (response.status === "success") {
@@ -291,15 +364,39 @@ async function executePipeline(
 
 /**
  * Safely query a provider, catching all errors.
+ * Integrates with circuit breaker for health tracking.
  */
 async function safeQuery(
   provider: Provider,
   prompt: string,
-  timeoutMs: number
+  timeoutMs: number,
+  circuitBreaker?: CircuitBreaker
 ): Promise<ProviderResponse> {
+  // Check circuit breaker before querying
+  if (circuitBreaker && !circuitBreaker.isAvailable(provider.name)) {
+    return {
+      provider: provider.name,
+      response: "",
+      latencyMs: 0,
+      status: "error",
+      error: `Provider ${provider.name} is unhealthy (circuit breaker open)`,
+    };
+  }
+
   try {
-    return await provider.query(prompt, timeoutMs);
+    const response = await provider.query(prompt, timeoutMs);
+    if (circuitBreaker) {
+      if (response.status === "success") {
+        circuitBreaker.recordSuccess(provider.name);
+      } else {
+        circuitBreaker.recordFailure(provider.name);
+      }
+    }
+    return response;
   } catch (err) {
+    if (circuitBreaker) {
+      circuitBreaker.recordFailure(provider.name);
+    }
     return {
       provider: provider.name,
       response: "",

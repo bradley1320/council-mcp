@@ -34,7 +34,7 @@ function makeOrchestratorResult(classification: ClassificationResult | null) {
   };
 }
 
-function mockProvider(name: string, response: string = `Response from ${name}`): Provider {
+function mockProvider(name: string, response: string = `Response from ${name}: This is a detailed analysis of the given prompt with thorough reasoning`): Provider {
   return {
     name,
     isAvailable: vi.fn().mockResolvedValue(true),

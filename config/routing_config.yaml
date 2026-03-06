@@ -105,13 +105,15 @@ providers:
     avg_latency_ms: 1500
     max_context_tokens: 128000
     supports_vision: false
+    default_timeout_ms: 30000
 
   grok:
-    cost_per_million_input: 0.00    # Free credits
-    cost_per_million_output: 0.00
-    avg_latency_ms: 35000
-    max_context_tokens: 131072
+    cost_per_million_input: 0.20
+    cost_per_million_output: 0.50
+    avg_latency_ms: 15000
+    max_context_tokens: 2000000
     supports_vision: true
+    default_timeout_ms: 60000
 
   gemini:
     cost_per_million_input: 0.00    # Free tier
@@ -119,3 +121,13 @@ providers:
     avg_latency_ms: 80000
     max_context_tokens: 2000000
     supports_vision: true
+    default_timeout_ms: 180000
+
+# Circuit breaker
+circuit_breaker:
+  failure_threshold: 3
+  recovery_cooldown_ms: 60000
+
+# Consensus settings
+consensus:
+  min_providers: 2

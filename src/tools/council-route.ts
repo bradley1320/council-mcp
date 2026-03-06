@@ -19,6 +19,7 @@ import {
 } from "../router/approval-gate.js";
 import { executeStrategy, type ExecutionResult } from "../router/strategy-executor.js";
 import { buildRecord, logRecord } from "../telemetry/history-logger.js";
+import type { CircuitBreaker } from "../router/circuit-breaker.js";
 
 export interface RouteInput {
   prompt: string;
@@ -27,6 +28,8 @@ export interface RouteInput {
   strategy_override?: Strategy;
   provider_override?: ProviderName;
   auto_approve?: boolean;
+  roles?: Record<string, string>;
+  claude_analysis?: string;
   // For resuming a pending approval
   approval_id?: string;
   approved?: boolean;
@@ -57,6 +60,9 @@ export interface RouteOutputCompleted {
     latency_ms: number;
     fallback_triggered: boolean;
   };
+  filtered_responses?: Array<{ provider: string; reason: string }>;
+  degraded?: boolean;
+  degraded_reason?: string;
 }
 
 export interface RouteOutputPending {
@@ -92,11 +98,12 @@ export type RouteOutput =
 export async function councilRoute(
   config: RoutingConfig,
   registry: ProviderRegistry,
-  input: RouteInput
+  input: RouteInput,
+  circuitBreaker?: CircuitBreaker
 ): Promise<RouteOutput> {
   // --- Handle pending approval resumption ---
   if (input.approval_id) {
-    return handleApprovalResumption(config, registry, input);
+    return handleApprovalResumption(config, registry, input, circuitBreaker);
   }
 
   // --- Step 1: Classify ---
@@ -148,7 +155,9 @@ export async function councilRoute(
         strategy,
         providers as ProviderName[],
         input.prompt,
-        input.context
+        input.context,
+        input.roles,
+        input.claude_analysis
       );
 
       return {
@@ -175,7 +184,10 @@ export async function councilRoute(
     input.focus,
     classificationForGate.classifierMethod,
     classificationForGate.confidence,
-    input.provider_override
+    input.provider_override,
+    circuitBreaker,
+    input.roles,
+    input.claude_analysis
   );
 }
 
@@ -188,7 +200,8 @@ export async function councilRoute(
 async function handleApprovalResumption(
   config: RoutingConfig,
   registry: ProviderRegistry,
-  input: RouteInput
+  input: RouteInput,
+  circuitBreaker?: CircuitBreaker
 ): Promise<RouteOutput> {
   if (!input.approval_id) {
     return { status: "error", message: "No approval_id provided." };
@@ -247,7 +260,10 @@ async function handleApprovalResumption(
     undefined,
     resolved.classification.classifierMethod,
     resolved.classification.confidence,
-    resolvedProviderOverride
+    resolvedProviderOverride,
+    circuitBreaker,
+    resolved.roles,
+    resolved.claudeAnalysis
   );
 }
 
@@ -264,14 +280,17 @@ async function executeAndFormat(
   focus: string | undefined,
   classifierMethod: string,
   confidence: number,
-  providerOverride?: ProviderName
+  providerOverride?: ProviderName,
+  circuitBreaker?: CircuitBreaker,
+  roles?: Record<string, string>,
+  claudeAnalysis?: string
 ): Promise<RouteOutputCompleted | RouteOutputError> {
   // Add focus framing to prompt if provided
   const framedPrompt = focus ? `[Focus: ${focus}] ${prompt}` : prompt;
 
   let result: ExecutionResult;
   try {
-    result = await executeStrategy(config, registry, strategy, taskType, framedPrompt, context, providerOverride);
+    result = await executeStrategy(config, registry, strategy, taskType, framedPrompt, context, providerOverride, circuitBreaker, roles, claudeAnalysis);
   } catch (err) {
     return {
       status: "error",
@@ -303,6 +322,17 @@ async function executeAndFormat(
   // Include consensus analysis for consensus strategy
   if (result.consensus) {
     output.consensus = result.consensus;
+  }
+
+  // Include filtered responses if any were removed
+  if (result.filteredResponses && result.filteredResponses.length > 0) {
+    output.filtered_responses = result.filteredResponses;
+  }
+
+  // Include degraded flag if set
+  if (result.degraded) {
+    output.degraded = result.degraded;
+    output.degraded_reason = result.degradedReason;
   }
 
   // Include raw responses for consensus and pipeline strategies

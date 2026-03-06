@@ -36,6 +36,8 @@ export interface PendingApproval {
   providers: ProviderName[];
   prompt: string;
   context?: string;
+  roles?: Record<string, string>;
+  claudeAnalysis?: string;
   createdAt: number;
   expiresAt: number;
 }
@@ -97,7 +99,9 @@ export function createPendingApproval(
   strategy: Strategy,
   providers: ProviderName[],
   prompt: string,
-  context?: string
+  context?: string,
+  roles?: Record<string, string>,
+  claudeAnalysis?: string
 ): PendingApproval {
   // Clean up expired approvals
   pruneExpired();
@@ -118,6 +122,8 @@ export function createPendingApproval(
     providers,
     prompt,
     context,
+    roles,
+    claudeAnalysis,
     createdAt: now,
     expiresAt: now + APPROVAL_EXPIRY_MS,
   };

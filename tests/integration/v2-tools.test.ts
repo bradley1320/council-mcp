@@ -22,7 +22,7 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const configPath = resolve(__dirname, "..", "..", "config", "routing_config.yaml");
 const config = loadRoutingConfig(configPath);
 
-function mockProvider(name: string, response: string = `Response from ${name}`): Provider {
+function mockProvider(name: string, response: string = `Response from ${name}: This is a detailed analysis of the given prompt with thorough reasoning`): Provider {
   return {
     name,
     isAvailable: vi.fn().mockResolvedValue(true),
@@ -40,9 +40,9 @@ describe("v2 tools integration", () => {
 
   beforeEach(() => {
     registry = new ProviderRegistry();
-    registry.register(mockProvider("deepseek", "DeepSeek analysis: the code looks correct."));
-    registry.register(mockProvider("grok", "Grok analysis: I agree the code is correct."));
-    registry.register(mockProvider("gemini", "Gemini analysis: code structure is solid."));
+    registry.register(mockProvider("deepseek", "DeepSeek analysis: the code looks correct and follows best practices for the given requirements."));
+    registry.register(mockProvider("grok", "Grok analysis: I agree the code is correct and well-structured, following established patterns."));
+    registry.register(mockProvider("gemini", "Gemini analysis: code structure is solid and maintainable with good separation of concerns."));
   });
 
   describe("council_classify", () => {
@@ -219,8 +219,8 @@ describe("v2 tools integration", () => {
       const { ConsensusAnalyzer } = await import("../../src/consensus-analyzer.js");
 
       const reg = new ProviderRegistry();
-      reg.register(mockProvider("gemini", "Use bcrypt for password hashing."));
-      reg.register(mockProvider("grok", "Implement bcrypt hashing for passwords."));
+      reg.register(mockProvider("gemini", "Use bcrypt for password hashing. This is essential for secure user authentication in production."));
+      reg.register(mockProvider("grok", "Implement bcrypt hashing for passwords. This provides strong protection against brute force attacks."));
 
       const engine = new CouncilEngine(reg, new ConsensusAnalyzer());
       const result = await engine.audit({
@@ -368,7 +368,7 @@ describe("v2 tools integration", () => {
     it("HIGH: should fail fast with clear error when mid-chain provider unavailable", async () => {
       // Registry with only grok — deepseek is missing
       const partialRegistry = new ProviderRegistry();
-      partialRegistry.register(mockProvider("grok", "Step 1 output"));
+      partialRegistry.register(mockProvider("grok", "Step 1 output: This is a comprehensive analysis of the given code with detailed findings"));
 
       const result = await councilPipeline(config, partialRegistry, {
         initial_prompt: "Review this code",

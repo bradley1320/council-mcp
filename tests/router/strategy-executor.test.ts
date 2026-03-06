@@ -159,9 +159,9 @@ describe("StrategyExecutor", () => {
 
   describe("consensus strategy", () => {
     it("should fan out to all available providers in parallel", async () => {
-      const deepseek = mockProvider("deepseek", true, { response: "deepseek says X" });
-      const grok = mockProvider("grok", true, { response: "grok says X" });
-      const gemini = mockProvider("gemini", true, { response: "gemini says X" });
+      const deepseek = mockProvider("deepseek", true, { response: "deepseek says X — this is a detailed analysis of the topic at hand" });
+      const grok = mockProvider("grok", true, { response: "grok says X — providing a thorough analysis of the topic at hand" });
+      const gemini = mockProvider("gemini", true, { response: "gemini says X — offering a comprehensive review of the topic" });
       registry.register(deepseek);
       registry.register(grok);
       registry.register(gemini);
@@ -174,9 +174,9 @@ describe("StrategyExecutor", () => {
     });
 
     it("should include consensus analysis", async () => {
-      const deepseek = mockProvider("deepseek", true, { response: "Use input validation for security." });
-      const grok = mockProvider("grok", true, { response: "Input validation is critical for security." });
-      const gemini = mockProvider("gemini", true, { response: "Something completely different." });
+      const deepseek = mockProvider("deepseek", true, { response: "Use input validation for security. This is critical for all web applications." });
+      const grok = mockProvider("grok", true, { response: "Input validation is critical for security. Always validate user inputs thoroughly." });
+      const gemini = mockProvider("gemini", true, { response: "Something completely different from the other providers here in the analysis." });
       registry.register(deepseek);
       registry.register(grok);
       registry.register(gemini);
@@ -190,9 +190,9 @@ describe("StrategyExecutor", () => {
     });
 
     it("should handle partial provider failures gracefully", async () => {
-      const deepseek = mockProvider("deepseek", true, { response: "deepseek OK" });
+      const deepseek = mockProvider("deepseek", true, { response: "deepseek OK — this is a thorough analysis of the given prompt" });
       const grok = mockFailingProvider("grok");
-      const gemini = mockProvider("gemini", true, { response: "gemini OK" });
+      const gemini = mockProvider("gemini", true, { response: "gemini OK — comprehensive analysis of the given prompt as requested" });
       registry.register(deepseek);
       registry.register(grok);
       registry.register(gemini);

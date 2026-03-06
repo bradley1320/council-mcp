@@ -3,21 +3,32 @@ import { Provider, ProviderResponse } from "./providers/provider.js";
 import { ConsensusAnalyzer } from "./consensus-analyzer.js";
 import { CouncilAuditInput } from "./schemas/input.js";
 import { CouncilAuditOutput } from "./schemas/output.js";
-
-const DEFAULT_TIMEOUT_MS = 120_000;
+import type { RoutingConfig } from "./config/routing-config.js";
+import type { CircuitBreaker } from "./router/circuit-breaker.js";
+import { getTimeoutForProvider } from "./router/strategy-executor.js";
+import { filterJunkResponses } from "./utils/response-filter.js";
 
 export class CouncilEngine {
   private registry: ProviderRegistry;
   private analyzer: ConsensusAnalyzer;
+  private config?: RoutingConfig;
+  private circuitBreaker?: CircuitBreaker;
 
-  constructor(registry: ProviderRegistry, analyzer: ConsensusAnalyzer) {
+  constructor(
+    registry: ProviderRegistry,
+    analyzer: ConsensusAnalyzer,
+    config?: RoutingConfig,
+    circuitBreaker?: CircuitBreaker
+  ) {
     this.registry = registry;
     this.analyzer = analyzer;
+    this.config = config;
+    this.circuitBreaker = circuitBreaker;
   }
 
   async audit(input: CouncilAuditInput): Promise<CouncilAuditOutput> {
     const start = Date.now();
-    const timeoutMs = parseInt(process.env["COUNCIL_TIMEOUT_MS"] ?? "", 10) || DEFAULT_TIMEOUT_MS;
+    const DEFAULT_TIMEOUT_MS = 120_000;
 
     // Get available providers, optionally filtered by user request
     let providers = await this.registry.getAvailableProviders();
@@ -48,10 +59,51 @@ export class CouncilEngine {
       };
     }
 
-    // Fan out to all providers in parallel
-    const prompt = this.formatPrompt(input);
+    // Fan out to all providers in parallel with per-provider timeouts and roles
+    const basePrompt = this.formatPrompt(input);
     const results = await Promise.allSettled(
-      providers.map((provider) => provider.query(prompt, timeoutMs))
+      providers.map((provider) => {
+        const timeoutMs = this.config
+          ? getTimeoutForProvider(this.config, provider.name)
+          : (parseInt(process.env["COUNCIL_TIMEOUT_MS"] ?? "", 10) || DEFAULT_TIMEOUT_MS);
+
+        // Apply role if provided
+        const role = input.roles?.[provider.name as keyof typeof input.roles];
+        const prompt = role ? `${role}\n\n${basePrompt}` : basePrompt;
+
+        // Check circuit breaker
+        if (this.circuitBreaker && !this.circuitBreaker.isAvailable(provider.name)) {
+          return Promise.resolve({
+            provider: provider.name,
+            response: "",
+            latencyMs: 0,
+            status: "error" as const,
+            error: `Provider ${provider.name} is unhealthy (circuit breaker open)`,
+          });
+        }
+
+        return provider.query(prompt, timeoutMs).then((response) => {
+          if (this.circuitBreaker) {
+            if (response.status === "success") {
+              this.circuitBreaker.recordSuccess(provider.name);
+            } else {
+              this.circuitBreaker.recordFailure(provider.name);
+            }
+          }
+          return response;
+        }).catch((err) => {
+          if (this.circuitBreaker) {
+            this.circuitBreaker.recordFailure(provider.name);
+          }
+          return {
+            provider: provider.name,
+            response: "",
+            latencyMs: 0,
+            status: "error" as const,
+            error: err instanceof Error ? err.message : String(err),
+          };
+        });
+      })
     );
 
     // Collect results
@@ -80,17 +132,42 @@ export class CouncilEngine {
       }
     }
 
-    // Analyze consensus from successful responses
-    const analysis = this.analyzer.analyze(responses);
+    // Inject Claude's analysis as a 4th council member (before junk filtering)
+    if (input.claude_analysis) {
+      responses.push({
+        provider: "claude",
+        response: input.claude_analysis,
+        latencyMs: 0,
+        status: "success",
+      });
+    }
 
-    return {
+    // Filter junk responses before consensus analysis
+    const { valid, filtered } = filterJunkResponses(responses);
+
+    // Add filtered responses to the failed list
+    for (const f of filtered) {
+      failed.push({
+        provider: f.response.provider,
+        reason: `Filtered: ${f.reason}`,
+      });
+    }
+
+    // Analyze consensus from valid responses
+    const analysis = this.analyzer.analyze(valid);
+
+    // Check minimum provider threshold
+    const minProviders = this.config?.consensus?.min_providers ?? 2;
+    const isDegraded = valid.length < minProviders;
+
+    const output: CouncilAuditOutput = {
       providers_queried: providersQueried,
-      providers_responded: responses.map((r) => r.provider),
+      providers_responded: valid.map((r) => r.provider),
       providers_failed: failed,
       consensus: analysis.consensus,
       disagreements: analysis.disagreements,
       recommendations: analysis.recommendations,
-      raw_responses: responses.map((r) => ({
+      raw_responses: valid.map((r) => ({
         provider: r.provider,
         response: r.response,
         latencyMs: r.latencyMs,
@@ -100,6 +177,24 @@ export class CouncilEngine {
         timestamp: new Date().toISOString(),
       },
     };
+
+    if (input.claude_analysis) {
+      output.claude_analysis = input.claude_analysis;
+    }
+
+    if (isDegraded) {
+      output.degraded = true;
+      output.degraded_reason = `Only ${valid.length} of ${minProviders} required providers returned valid responses`;
+    }
+
+    if (filtered.length > 0) {
+      output.filtered_responses = filtered.map((f) => ({
+        provider: f.response.provider,
+        reason: f.reason,
+      }));
+    }
+
+    return output;
   }
 
   private formatPrompt(input: CouncilAuditInput): string {

@@ -35,11 +35,12 @@ describe("CostEstimator", () => {
         "deepseek",
       ]);
       expect(result.perProvider).toHaveLength(3);
-      // Only deepseek has cost, so total = deepseek cost
-      const deepseekCost = result.perProvider.find(
-        (p) => p.provider === "deepseek"
-      )!.totalCostUsd;
-      expect(result.totalCostUsd).toBe(deepseekCost);
+      // Gemini is free, grok and deepseek have cost
+      const providerCostSum = result.perProvider.reduce(
+        (sum, p) => sum + p.totalCostUsd,
+        0
+      );
+      expect(result.totalCostUsd).toBeCloseTo(providerCostSum, 10);
     });
 
     it("should use max latency for consensus strategy (parallel)", () => {
@@ -57,8 +58,8 @@ describe("CostEstimator", () => {
         "deepseek",
         "grok",
       ]);
-      // deepseek: 1500 + grok: 35000 = 36500
-      expect(result.estimatedLatencyMs).toBe(36500);
+      // deepseek: 1500 + grok: 15000 = 16500
+      expect(result.estimatedLatencyMs).toBe(16500);
     });
 
     it("should use single provider latency for single strategy", () => {

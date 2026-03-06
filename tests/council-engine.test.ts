@@ -20,7 +20,7 @@ function createMockProvider(
             () =>
               resolve({
                 provider: name,
-                response: `Response from ${name}`,
+                response: `Response from ${name}: This is a detailed analysis of the given prompt with thorough reasoning`,
                 latencyMs: queryDelay || 50,
                 status: "success" as const,
                 ...queryResult,
@@ -73,7 +73,7 @@ describe("CouncilEngine", () => {
 
     it("should include raw response data", async () => {
       const gemini = createMockProvider("gemini", true, {
-        response: "Gemini says: looks good",
+        response: "Gemini says: looks good with solid architecture and well-structured code throughout",
         latencyMs: 100,
       });
       registry.register(gemini);
@@ -85,7 +85,7 @@ describe("CouncilEngine", () => {
 
       expect(result.raw_responses[0]).toEqual({
         provider: "gemini",
-        response: "Gemini says: looks good",
+        response: "Gemini says: looks good with solid architecture and well-structured code throughout",
         latencyMs: 100,
       });
     });
@@ -163,7 +163,7 @@ describe("CouncilEngine", () => {
   describe("timeout handling", () => {
     it("should handle provider timeout without blocking others", async () => {
       const fast = createMockProvider("gemini", true, {
-        response: "Fast response",
+        response: "Fast response: This is a thorough analysis covering all key aspects of the review",
       });
       const slow = createMockProvider("grok", true, {
         status: "timeout",

@@ -33,6 +33,21 @@ export const CouncilAuditOutput = z.object({
     total_latency_ms: z.number(),
     timestamp: z.string(),
   }),
+  filtered_responses: z.array(z.object({
+    provider: z.string(),
+    reason: z.string(),
+  })).optional().describe(
+    "Responses that were filtered out before consensus analysis"
+  ),
+  degraded: z.boolean().optional().describe(
+    "True if fewer than min_providers returned valid responses"
+  ),
+  degraded_reason: z.string().optional().describe(
+    "Explanation of why the result is degraded"
+  ),
+  claude_analysis: z.string().optional().describe(
+    "Claude Code's analysis that participated in consensus scoring"
+  ),
 });
 
 export type CouncilAuditOutput = z.infer<typeof CouncilAuditOutput>;

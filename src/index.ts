@@ -20,6 +20,7 @@ import { councilPipeline } from "./tools/council-pipeline.js";
 import { buildRecord, logRecord } from "./telemetry/history-logger.js";
 import { parseHistory, analyzeHistory } from "./telemetry/history-analyzer.js";
 import { isSemanticLayerReady } from "./router/semantic-layer.js";
+import { CircuitBreaker } from "./router/circuit-breaker.js";
 import type { Strategy, ProviderName } from "./config/taxonomy.js";
 
 // Load .env from project root
@@ -36,7 +37,8 @@ registry.register(new GrokProvider());
 registry.register(new DeepSeekProvider());
 
 const analyzer = new ConsensusAnalyzer();
-const engine = new CouncilEngine(registry, analyzer);
+const circuitBreaker = new CircuitBreaker(routingConfig.circuit_breaker);
+const engine = new CouncilEngine(registry, analyzer, routingConfig, circuitBreaker);
 
 const server = new McpServer({
   name: "council-mcp",
@@ -87,6 +89,11 @@ server.tool(
       .describe("Override strategy when approving a pending request"),
     override_provider: z.enum(["gemini", "grok", "deepseek"]).optional()
       .describe("Override provider when approving a pending request"),
+    roles: z.record(z.enum(["gemini", "grok", "deepseek"]), z.string().max(5000))
+      .optional()
+      .describe("Optional per-provider system prompts. Map of provider name to role instruction."),
+    claude_analysis: z.string().max(50000).optional()
+      .describe("Claude Code's own analysis to include as a 4th council member in consensus scoring"),
   },
   async (args) => {
     const result = await councilRoute(routingConfig, registry, {
@@ -100,7 +107,9 @@ server.tool(
       approved: args.approved,
       override_strategy: args.override_strategy as Strategy | undefined,
       override_provider: args.override_provider as ProviderName | undefined,
-    });
+      roles: args.roles as Record<string, string> | undefined,
+      claude_analysis: args.claude_analysis,
+    }, circuitBreaker);
 
     return {
       content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }],
@@ -120,6 +129,9 @@ server.tool(
       instruction: z.string().max(10000).describe("What this step should do with the input"),
       inject_previous: z.boolean().default(true).describe("Include previous step's output"),
     })).min(2).max(5).describe("Pipeline steps executed in order"),
+    roles: z.record(z.enum(["gemini", "grok", "deepseek"]), z.string().max(5000))
+      .optional()
+      .describe("Optional per-provider system prompts. Map of provider name to role instruction."),
   },
   async (args) => {
     const result = await councilPipeline(routingConfig, registry, {
@@ -130,7 +142,8 @@ server.tool(
         instruction: s.instruction,
         inject_previous: s.inject_previous,
       })),
-    });
+      roles: args.roles as Record<string, string> | undefined,
+    }, circuitBreaker);
 
     return {
       content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }],
@@ -162,6 +175,11 @@ server.tool(
       .describe(
         "Specific providers to query. If omitted, queries all available providers."
       ),
+    roles: z.record(z.enum(["gemini", "grok", "deepseek"]), z.string().max(5000))
+      .optional()
+      .describe("Optional per-provider system prompts. Map of provider name to role instruction."),
+    claude_analysis: z.string().max(50000).optional()
+      .describe("Claude Code's own analysis to include as a 4th council member in consensus scoring"),
   },
   async (args) => {
     const auditStart = Date.now();
@@ -169,6 +187,8 @@ server.tool(
       brief: args.brief,
       focus: args.focus,
       providers: args.providers,
+      roles: args.roles,
+      claude_analysis: args.claude_analysis,
     });
 
     // --- Telemetry ---
@@ -269,6 +289,7 @@ server.tool(
             classifier: classifierHealth,
             history: historyStats,
             router_config: routerConfig,
+            circuit_breaker: circuitBreaker.getAllHealth(),
           }, null, 2),
         },
       ],

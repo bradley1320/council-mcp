@@ -10,6 +10,8 @@ import type { ProviderName } from "../config/taxonomy.js";
 import type { Provider, ProviderResponse } from "../providers/provider.js";
 import { estimateCost } from "../router/cost-estimator.js";
 import { buildRecord, logRecord } from "../telemetry/history-logger.js";
+import { getTimeoutForProvider } from "../router/strategy-executor.js";
+import type { CircuitBreaker } from "../router/circuit-breaker.js";
 
 export interface PipelineStep {
   provider: ProviderName;
@@ -21,6 +23,7 @@ export interface PipelineInput {
   initial_prompt: string;
   context?: string;
   steps: PipelineStep[];
+  roles?: Record<string, string>;
 }
 
 export interface PipelineStepResult {
@@ -52,15 +55,7 @@ export interface PipelineOutputError {
 
 export type PipelineOutput = PipelineOutputCompleted | PipelineOutputError;
 
-const DEFAULT_TIMEOUT_MS = 120_000;
-const MIN_TIMEOUT_MS = 1_000;
-const MAX_TIMEOUT_MS = 300_000;
 const PREVIEW_LENGTH = 200;
-
-function getTimeoutMs(): number {
-  const raw = parseInt(process.env["COUNCIL_TIMEOUT_MS"] ?? "", 10) || DEFAULT_TIMEOUT_MS;
-  return Math.min(Math.max(raw, MIN_TIMEOUT_MS), MAX_TIMEOUT_MS);
-}
 
 /**
  * Execute a sequential multi-model pipeline.
@@ -68,10 +63,10 @@ function getTimeoutMs(): number {
 export async function councilPipeline(
   config: RoutingConfig,
   registry: ProviderRegistry,
-  input: PipelineInput
+  input: PipelineInput,
+  circuitBreaker?: CircuitBreaker
 ): Promise<PipelineOutput> {
   const startTime = Date.now();
-  const timeoutMs = getTimeoutMs();
   const available = await registry.getAvailableProviders();
   const availableMap = new Map(available.map((p) => [p.name, p]));
 
@@ -123,8 +118,13 @@ export async function councilPipeline(
     const stepCost = estimateCost(config, stepPrompt, "single", [step.provider]);
     totalCostUsd += stepCost.totalCostUsd;
 
-    // Execute the step
-    const response = await safeQuery(provider, stepPrompt, timeoutMs);
+    // Apply role if provided
+    const role = input.roles?.[step.provider];
+    const rolePrompt = role ? `${role}\n\n${stepPrompt}` : stepPrompt;
+
+    // Execute the step with per-provider timeout
+    const timeoutMs = getTimeoutForProvider(config, step.provider);
+    const response = await safeQuery(provider, rolePrompt, timeoutMs, circuitBreaker);
 
     trace.push({
       step: stepNum,
@@ -201,15 +201,38 @@ export async function councilPipeline(
 
 /**
  * Safely query a provider, catching all errors.
+ * Integrates with circuit breaker for health tracking.
  */
 async function safeQuery(
   provider: Provider,
   prompt: string,
-  timeoutMs: number
+  timeoutMs: number,
+  circuitBreaker?: CircuitBreaker
 ): Promise<ProviderResponse> {
+  if (circuitBreaker && !circuitBreaker.isAvailable(provider.name)) {
+    return {
+      provider: provider.name,
+      response: "",
+      latencyMs: 0,
+      status: "error",
+      error: `Provider ${provider.name} is unhealthy (circuit breaker open)`,
+    };
+  }
+
   try {
-    return await provider.query(prompt, timeoutMs);
+    const response = await provider.query(prompt, timeoutMs);
+    if (circuitBreaker) {
+      if (response.status === "success") {
+        circuitBreaker.recordSuccess(provider.name);
+      } else {
+        circuitBreaker.recordFailure(provider.name);
+      }
+    }
+    return response;
   } catch (err) {
+    if (circuitBreaker) {
+      circuitBreaker.recordFailure(provider.name);
+    }
     return {
       provider: provider.name,
       response: "",
