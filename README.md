@@ -12,6 +12,11 @@ v1 had one tool (`council_audit`) that fan-out queried all providers. v2 adds in
 - **Approval gating** — Cost and confidence-based gates. Auto-approves cheap/confident routes; asks before expensive operations.
 - **Telemetry** — JSONL logging of every routing decision for offline analysis and bandit weight updates.
 - **Exploration routing** — 5% epsilon-greedy exploration to discover better provider assignments.
+- **Per-provider roles** — Custom system prompts per provider on any tool call. Frame Grok as a security expert and Gemini as an architect in the same request.
+- **Claude as 4th council member** — Pass `claude_analysis` to inject Claude Code's own work into consensus scoring. Claude appears in `providers_responded` and `raw_responses` alongside the external providers.
+- **Circuit breaker** — Tracks provider health. After 3 consecutive failures, a provider is marked degraded and skipped until it recovers (configurable threshold and cooldown).
+- **Response filter** — Automatically removes junk responses (too short, refusal boilerplate) before consensus analysis. Filtered responses are reported separately.
+- **Per-provider timeouts** — Each provider has its own timeout in `routing_config.yaml` instead of a single global value.
 
 ## Task Categories
 
@@ -77,6 +82,8 @@ Use council_route to debug this function that returns undefined.
 - `strategy_override` (enum, optional) — Force `single`, `consensus`, or `pipeline`
 - `provider_override` (enum, optional) — Force `gemini`, `grok`, or `deepseek`
 - `auto_approve` (boolean, default: false) — Skip the approval gate
+- `roles` (object, optional) — Per-provider system prompts. Map of provider name to role instruction, e.g. `{"grok": "You are a security expert."}`
+- `claude_analysis` (string, optional) — Claude Code's own analysis to include as a 4th council member in consensus scoring
 
 **Approval parameters** (for resuming a pending approval):
 - `approval_id` (string, UUID) — Resume a pending approval
@@ -151,6 +158,7 @@ Use council_pipeline with initial_prompt "Review this auth code" and steps:
 - `initial_prompt` (string) — The starting task
 - `context` (string, optional) — Supporting context for all steps
 - `steps` (array, 2-5 items) — Each with `provider`, `instruction`, and optional `inject_previous` (default: true)
+- `roles` (object, optional) — Per-provider system prompts. Map of provider name to role instruction.
 
 **Returns:** `pipeline_trace` with per-step results, `final_output`, cost, and latency.
 
@@ -197,35 +205,45 @@ Use council_audit to review this authentication module for security issues.
 - `brief` (string) — Full context and question
 - `focus` (enum, optional) — `security`, `architecture`, `sanity-check`, `edge-cases`, `general` (default)
 - `providers` (array, optional) — Specific providers to query
+- `roles` (object, optional) — Per-provider system prompts. Map of provider name to role instruction.
+- `claude_analysis` (string, optional) — Claude Code's own analysis to include as a 4th council member. When provided, `"claude"` appears in `providers_responded` and `raw_responses`.
 
-**Returns:** `consensus`, `disagreements`, `recommendations`, `raw_responses`, and `metadata`.
+**Returns:** `consensus`, `disagreements`, `recommendations`, `raw_responses`, and `metadata`. If `claude_analysis` was provided, the response also includes a `claude_analysis` field.
 
 <details>
 <summary>Example response</summary>
 
 ```json
 {
-  "consensus": "The authentication module has three critical issues...",
+  "providers_queried": ["gemini", "grok", "deepseek"],
+  "providers_responded": ["gemini", "grok", "deepseek", "claude"],
+  "consensus": ["The authentication module has three critical issues..."],
   "disagreements": [
     {
       "topic": "Session token storage",
       "positions": {
         "gemini": "Use HttpOnly cookies",
         "grok": "Use localStorage with encryption",
-        "deepseek": "Use HttpOnly cookies"
+        "deepseek": "Use HttpOnly cookies",
+        "claude": "Use HttpOnly cookies"
       }
     }
   ],
   "recommendations": [
-    "Implement rate limiting on login endpoint",
-    "Switch from MD5 to bcrypt for password hashing",
-    "Add CSRF token validation"
+    { "provider": "grok", "recommendation": "Implement rate limiting on login endpoint" },
+    { "provider": "deepseek", "recommendation": "Switch from MD5 to bcrypt for password hashing" }
+  ],
+  "raw_responses": [
+    { "provider": "gemini", "response": "...", "latencyMs": 78000 },
+    { "provider": "grok", "response": "...", "latencyMs": 14000 },
+    { "provider": "deepseek", "response": "...", "latencyMs": 2400 },
+    { "provider": "claude", "response": "...", "latencyMs": 0 }
   ],
   "metadata": {
-    "providers_responded": ["gemini", "grok", "deepseek"],
-    "agreement_score": 0.85,
-    "latency_ms": 82000
-  }
+    "total_latency_ms": 82000,
+    "timestamp": "2026-03-05T19:21:00.000Z"
+  },
+  "claude_analysis": "Claude's independent analysis text..."
 }
 ```
 
@@ -315,7 +333,7 @@ Edit `.env` with your provider credentials:
 | `DEEPSEEK_API_KEY` | For DeepSeek cloud | DeepSeek API key. Falls back to Ollama if unset. |
 | `XAI_API_KEY` | For Grok | xAI API key (free with data sharing) |
 | `GEMINI_MODEL` | No | Gemini model override |
-| `GROK_MODEL` | No | Grok model override (default: `grok-3-mini`) |
+| `GROK_MODEL` | No | Grok model override (default: `grok-4-1-fast-reasoning`) |
 | `DEEPSEEK_MODEL` | No | DeepSeek cloud model override (default: `deepseek-chat`) |
 | `OLLAMA_HOST` | No | Ollama host (default: `localhost`) |
 | `OLLAMA_PORT` | No | Ollama port (default: `11434`) |
@@ -335,6 +353,10 @@ The routing behavior is configured in `config/routing_config.yaml`. Key settings
 | `cost.auto_approve_threshold_usd` | `0.15` | Below this cost, routes execute without approval |
 | `cost.max_single_call_usd` | `1.00` | Hard ceiling per individual API call |
 | `cost.consensus_always_requires_approval` | `false` | Require approval for all consensus routes |
+| `providers.<name>.default_timeout_ms` | varies | Per-provider timeout (DeepSeek: 30s, Grok: 60s, Gemini: 180s) |
+| `circuit_breaker.failure_threshold` | `3` | Consecutive failures before marking a provider degraded |
+| `circuit_breaker.recovery_cooldown_ms` | `60000` | Milliseconds before re-probing a degraded provider |
+| `consensus.min_providers` | `2` | Minimum valid responses required; fewer triggers `degraded` flag |
 
 ## Provider Setup
 
@@ -365,7 +387,7 @@ Add to your MCP settings (`~/.claude/claude_desktop_config.json` or project `.mc
 
 ```bash
 npm run dev          # Watch mode
-npm test             # Run tests (346 tests)
+npm test             # Run tests (490 tests)
 npm run test:watch   # Watch mode tests
 npm run build        # Build
 npm run lint         # Type check
@@ -407,10 +429,13 @@ Claude Code
 │  council_pipeline ─► Sequential Chain           │
 │  council_audit ────► Parallel Fan-out (v1)      │
 │                                                 │
+│  Circuit Breaker ── Provider health tracking    │
+│  Response Filter ── Junk/refusal removal        │
+│                                                 │
 │  Provider Registry                              │
-│    ├─ Gemini (CLI)                              │
-│    ├─ Grok (xAI API)                            │
-│    └─ DeepSeek (Cloud API / Ollama)             │
+│    ├─ Gemini (CLI)       timeout: 180s          │
+│    ├─ Grok (xAI API)     timeout: 60s           │
+│    └─ DeepSeek (Cloud/Ollama) timeout: 30s      │
 └────────────────────────────────────────────────┘
 ```
 
@@ -418,7 +443,7 @@ Claude Code
 
 Issues and PRs welcome. Before submitting:
 
-- Run `npm test` — all 346 tests must pass
+- Run `npm test` — all 490 tests must pass
 - Follow conventional commits (`feat:`, `fix:`, `docs:`)
 
 ## License
