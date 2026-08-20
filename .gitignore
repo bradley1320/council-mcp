@@ -6,3 +6,12 @@ coverage/
 .DS_Store
 Thumbs.db
 data/routing_history.json
+
+# Local agent scratch and generated dumps. These sat unignored next to a
+# gitignored .env, so a single `git add -A` could have swept them into a
+# commit. Nothing here belongs in history.
+.claude/
+full-source.txt
+nul
+data/*.json
+!data/.gitkeep
