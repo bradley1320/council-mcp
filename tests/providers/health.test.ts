@@ -20,6 +20,18 @@ describe("health helpers", () => {
       expect(truncateDetail("line one\n   line two")).toBe("line one line two");
     });
 
+    it("strips terminal colour codes, which JSON readers see as literal noise", () => {
+      const esc = String.fromCharCode(27);
+      const coloured = `${esc}[31mGemini CLI is not running in a trusted directory.${esc}[0m`;
+      expect(truncateDetail(coloured)).toBe("Gemini CLI is not running in a trusted directory.");
+    });
+
+    it("leaves ordinary square brackets alone", () => {
+      expect(truncateDetail("ineligibleTiers: [ { tierId: 'free-tier' } ]")).toBe(
+        "ineligibleTiers: [ { tierId: 'free-tier' } ]"
+      );
+    });
+
     it("caps runaway bodies but keeps the head, where the message lives", () => {
       const detail = truncateDetail(`REAL MESSAGE ${"x".repeat(5000)}`);
       expect(detail.startsWith("REAL MESSAGE")).toBe(true);

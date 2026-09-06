@@ -22,8 +22,16 @@ import type {
  */
 const MAX_DETAIL_CHARS = 600;
 
+/**
+ * CLI providers colour their errors for a terminal, and this text is not going
+ * to one -- it lands in JSON, where the escapes survive as literal ESC[31m
+ * noise wrapped around the message somebody is trying to read.
+ */
+const ESC = String.fromCharCode(27);
+const ANSI_ESCAPE = new RegExp(ESC + "\\[[0-9;?]*[ -/]*[@-~]", "g");
+
 export function truncateDetail(text: string, max = MAX_DETAIL_CHARS): string {
-  const clean = text.trim().replace(/\s+/g, " ");
+  const clean = text.replace(ANSI_ESCAPE, "").trim().replace(/\s+/g, " ");
   if (clean.length <= max) return clean;
   return `${clean.slice(0, max)}… (truncated)`;
 }
