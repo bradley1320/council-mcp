@@ -167,7 +167,7 @@ async function executeSingle(
     if (primary) {
       const timeoutMs = getTimeoutForProvider(config, primary.name);
       const rolePrompt = applyRole(prompt, primary.name, roles);
-      const response = await safeQuery(primary, rolePrompt, timeoutMs, circuitBreaker);
+      const response = await safeQuery(primary, rolePrompt, timeoutMs, circuitBreaker, registry);
       if (response.status === "success") {
         return {
           strategy: "single",
@@ -187,7 +187,7 @@ async function executeSingle(
     if (fallback) {
       const timeoutMs = getTimeoutForProvider(config, fallback.name);
       const rolePrompt = applyRole(prompt, fallback.name, roles);
-      const response = await safeQuery(fallback, rolePrompt, timeoutMs, circuitBreaker);
+      const response = await safeQuery(fallback, rolePrompt, timeoutMs, circuitBreaker, registry);
       if (response.status === "success") {
         return {
           strategy: "single",
@@ -205,7 +205,7 @@ async function executeSingle(
     if (provider.name === primaryName || provider.name === fallbackName) continue;
     const timeoutMs = getTimeoutForProvider(config, provider.name);
     const rolePrompt = applyRole(prompt, provider.name, roles);
-    const response = await safeQuery(provider, rolePrompt, timeoutMs, circuitBreaker);
+    const response = await safeQuery(provider, rolePrompt, timeoutMs, circuitBreaker, registry);
     if (response.status === "success") {
       return {
         strategy: "single",
@@ -259,7 +259,7 @@ async function executeConsensus(
     available.map((p) => {
       const timeoutMs = getTimeoutForProvider(config, p.name);
       const rolePrompt = applyRole(prompt, p.name, roles);
-      return safeQuery(p, rolePrompt, timeoutMs, circuitBreaker);
+      return safeQuery(p, rolePrompt, timeoutMs, circuitBreaker, registry);
     })
   );
 
@@ -343,7 +343,7 @@ async function executePipeline(
   for (const provider of ranked) {
     const timeoutMs = getTimeoutForProvider(config, provider.name);
     const rolePrompt = applyRole(currentPrompt, provider.name, roles);
-    const response = await safeQuery(provider, rolePrompt, timeoutMs, circuitBreaker);
+    const response = await safeQuery(provider, rolePrompt, timeoutMs, circuitBreaker, registry);
     responses.push(response);
 
     if (response.status === "success") {
@@ -370,7 +370,8 @@ async function safeQuery(
   provider: Provider,
   prompt: string,
   timeoutMs: number,
-  circuitBreaker?: CircuitBreaker
+  circuitBreaker?: CircuitBreaker,
+  registry?: ProviderRegistry
 ): Promise<ProviderResponse> {
   // Check circuit breaker before querying
   if (circuitBreaker && !circuitBreaker.isAvailable(provider.name)) {
@@ -385,6 +386,8 @@ async function safeQuery(
 
   try {
     const response = await provider.query(prompt, timeoutMs);
+    // The query is a better probe than anything synthetic — record its verdict.
+    registry?.noteQueryOutcome(response);
     if (circuitBreaker) {
       if (response.status === "success") {
         circuitBreaker.recordSuccess(provider.name);

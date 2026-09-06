@@ -295,4 +295,90 @@ describe("CouncilEngine", () => {
       expect(maxDiff).toBeLessThan(30);
     });
   });
+
+  /**
+   * An audit that quietly ran on two members looked identical to one that ran
+   * on three. The provider that was dropped, and why, has to reach the caller.
+   */
+  describe("reporting providers that never got queried", () => {
+    beforeEach(() => {
+      vi.spyOn(console, "warn").mockImplementation(() => {});
+    });
+
+    it("names a skipped provider and the reason in providers_failed", async () => {
+      registry.register(createMockProvider("grok", true));
+      registry.register(createMockProvider("gemini", true));
+      registry.noteQueryOutcome({
+        provider: "gemini",
+        response: "",
+        latencyMs: 5,
+        status: "error",
+        error: "IneligibleTierError: client no longer supported",
+        readiness: "blocked",
+        remedy: "Re-authenticate the CLI.",
+      });
+
+      const result = await engine.audit({ brief: "test", focus: "general" });
+
+      expect(result.providers_queried).toEqual(["grok"]);
+      const skipped = result.providers_failed.find((f) => f.provider === "gemini");
+      expect(skipped?.reason).toContain("IneligibleTierError");
+      expect(skipped?.reason).toContain("Re-authenticate the CLI.");
+    });
+
+    it("does not report providers the caller did not ask for", async () => {
+      registry.register(createMockProvider("grok", true));
+      registry.register(createMockProvider("gemini", true));
+      registry.noteQueryOutcome({
+        provider: "gemini",
+        response: "",
+        latencyMs: 5,
+        status: "error",
+        readiness: "blocked",
+        error: "blocked",
+      });
+
+      const result = await engine.audit({
+        brief: "test",
+        focus: "general",
+        providers: ["grok"],
+      });
+
+      expect(result.providers_failed).toHaveLength(0);
+    });
+
+    it("explains an empty council instead of returning a generic failure", async () => {
+      registry.register(createMockProvider("gemini", true));
+      registry.noteQueryOutcome({
+        provider: "gemini",
+        response: "",
+        latencyMs: 5,
+        status: "error",
+        error: "IneligibleTierError",
+        readiness: "blocked",
+        remedy: "Re-authenticate the CLI.",
+      });
+
+      const result = await engine.audit({ brief: "test", focus: "general" });
+
+      expect(result.providers_responded).toHaveLength(0);
+      expect(result.providers_failed[0]!.reason).toContain("IneligibleTierError");
+      expect(result.providers_failed[0]!.reason).not.toContain("Check provider availability");
+    });
+
+    it("attaches the remedy when a queried provider fails mid-audit", async () => {
+      registry.register(
+        createMockProvider("gemini", true, {
+          status: "error",
+          error: "IneligibleTierError",
+          readiness: "blocked",
+          remedy: "Re-authenticate the CLI.",
+        })
+      );
+
+      const result = await engine.audit({ brief: "test", focus: "general" });
+
+      expect(result.providers_failed[0]!.reason).toContain("Re-authenticate the CLI.");
+    });
+  });
 });

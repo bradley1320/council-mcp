@@ -226,13 +226,30 @@ server.tool(
   "Check provider availability, classifier layer health, routing history stats, and router configuration.",
   async () => {
     const allProviders = registry.getAllProviders();
-    const available = await registry.getAvailableProviders();
-    const availableNames = new Set(available.map((p) => p.name));
 
-    const providerStatus = allProviders.map((p) => ({
-      name: p.name,
-      available: availableNames.has(p.name),
+    // Live probe, every time. This is the one place that authenticates, so
+    // `available` here means "answered a real query", not "the binary starts".
+    // It costs seconds; that is the price of the answer being true. The
+    // routing hot path deliberately does not pay it.
+    const health = await registry.checkAll({ force: true });
+
+    const providerStatus = health.map((h) => ({
+      name: h.provider,
+      available: h.readiness === "ready",
+      readiness: h.readiness,
+      detail: h.detail,
+      ...(h.remedy ? { remedy: h.remedy } : {}),
+      probe_latency_ms: h.probeLatencyMs,
     }));
+
+    const available = health.filter((h) => h.readiness === "ready");
+
+    // A provider that runs but refuses every call is the failure this whole
+    // check exists to catch. Say so at the top level so it cannot be missed
+    // in a long status blob.
+    const warnings = health
+      .filter((h) => h.readiness === "blocked")
+      .map((h) => `${h.provider} is reachable but refusing requests: ${h.detail}`);
 
     // Classifier layer health
     const classifierHealth = {
@@ -286,6 +303,7 @@ server.tool(
             providers: providerStatus,
             available_count: available.length,
             total_count: allProviders.length,
+            ...(warnings.length > 0 ? { warnings } : {}),
             classifier: classifierHealth,
             history: historyStats,
             router_config: routerConfig,

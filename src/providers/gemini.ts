@@ -1,7 +1,8 @@
 import { execFile, spawn } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { Provider, ProviderResponse } from "./provider.js";
+import { Provider, ProviderHealthReport, ProviderReadiness, ProviderResponse } from "./provider.js";
+import { blocked, ready, unavailable } from "./health.js";
 
 const IS_WINDOWS = process.platform === "win32";
 
@@ -15,6 +16,72 @@ const FALLBACK_ENTRIES = [
   join("bundle", "gemini.js"), // 0.5x and later
   join("dist", "index.js"), // earlier releases
 ];
+
+/**
+ * Smallest prompt that still walks the whole path a real query walks.
+ * Anything cheaper -- `--version`, `mcp list`, `extensions list` -- returns
+ * exit 0 on a CLI that cannot answer a single question, which is the bug.
+ */
+const PROBE_PROMPT = "Respond with the word OK and nothing else.";
+
+const DEFAULT_PROBE_TIMEOUT_MS = 30_000;
+
+function probeTimeoutMs(): number {
+  const raw = parseInt(process.env["COUNCIL_HEALTH_PROBE_TIMEOUT_MS"] ?? "", 10);
+  return Number.isFinite(raw) && raw > 0 ? raw : DEFAULT_PROBE_TIMEOUT_MS;
+}
+
+/**
+ * Refusals the CLI can hand back while running perfectly well.
+ *
+ * Every one of these exits a process that `--version` said was healthy. They
+ * are matched to attach a remedy, never to replace the CLI's own words: the
+ * tier error names its own migration URL and the trust error names all three
+ * of its own fixes, and that text is what actually unblocks someone.
+ */
+const REFUSAL_PATTERNS: Array<{ test: RegExp; remedy: string }> = [
+  {
+    test: /not running in a trusted directory|GEMINI_CLI_TRUST_WORKSPACE|trusted-folders/i,
+    remedy:
+      "gemini-cli refuses to run in a directory it has not been told to trust, and it inherits whatever directory the MCP server was started in. " +
+      "Set GEMINI_CLI_TRUST_WORKSPACE=true in council-mcp's .env (the spawned CLI inherits it), or open that directory once with `gemini` interactively and trust it.",
+  },
+  {
+    test: /IneligibleTierError|UNSUPPORTED_CLIENT|Error authenticating|reauthenticat|not (?:signed|logged) in/i,
+    remedy:
+      "gemini-cli runs but its account was refused. Run `gemini` interactively and re-authenticate. " +
+      "If the reported tier looks wrong for the plan you pay for, the CLI is signed into a different Google account than you expect, or that plan needs an API key (GEMINI_API_KEY) rather than the CLI's default personal OAuth.",
+  },
+  {
+    test: /RESOURCE_EXHAUSTED|quota|rate.?limit|\b429\b/i,
+    remedy:
+      "The account is out of quota or is being rate limited. Wait for the window to reset, or check usage limits on the Google account the CLI is signed into.",
+  },
+];
+
+/**
+ * Read a failed CLI run as either a refusal or an outage.
+ *
+ * Anything that ran and complained is "blocked": the binary is fine and a
+ * human has to change something. "unavailable" is reserved for never having
+ * reached the CLI at all, so the two states stay actionably different.
+ */
+function classifyFailure(text: string): { readiness: ProviderReadiness; remedy: string } {
+  const remedies = REFUSAL_PATTERNS.filter((p) => p.test.test(text)).map((p) => p.remedy);
+
+  if (remedies.length > 0) {
+    // A trust gate and an auth failure can both fire on one run, and fixing
+    // only whichever we ranked first leaves it exactly as broken.
+    return { readiness: "blocked", remedy: remedies.join(" ") };
+  }
+
+  return {
+    readiness: "blocked",
+    remedy:
+      "The gemini CLI ran and failed for a reason council-mcp does not recognise. The message above is verbatim from the CLI. " +
+      "Reproduce it directly with: gemini -p hello",
+  };
+}
 
 /** The bin path the package declares for itself, or null if unreadable. */
 function entryFromManifest(packageDir: string): string | null {
@@ -64,10 +131,26 @@ async function resolveGeminiScript(): Promise<string | null> {
   });
 }
 
+const UNRESOLVED_DETAIL =
+  "Gemini CLI could not be resolved: either it is not on PATH " +
+  "(npm install -g @google/gemini-cli), or its package is installed " +
+  "but no runnable entry point was found inside it.";
+
+const INSTALL_REMEDY = "Install it with: npm install -g @google/gemini-cli";
+
 export class GeminiProvider implements Provider {
   name = "gemini";
   private scriptPath: string | null = null;
 
+  /**
+   * Cheap reachability only: is there a CLI here that starts?
+   *
+   * This deliberately does NOT authenticate. It cannot -- `--version` never
+   * touches the auth path, which is precisely why it reported a healthy gemini
+   * that then failed every real call. Callers that need to know whether gemini
+   * can answer must use checkHealth(); this one exists for the hot path, where
+   * a multi-second live probe on every route is not affordable.
+   */
   async isAvailable(): Promise<boolean> {
     this.scriptPath = await resolveGeminiScript();
     if (!this.scriptPath) return false;
@@ -77,6 +160,46 @@ export class GeminiProvider implements Provider {
         resolve(!err);
       });
     });
+  }
+
+  /**
+   * Live probe: sends a real prompt down the same path query() uses.
+   *
+   * It is an ordinary query with a tiny prompt and nothing else -- no extra
+   * flags, no different working directory. A probe more permissive than the
+   * real call would pass on a CLI that then fails every real one, which is
+   * this same bug one layer down.
+   */
+  async checkHealth(): Promise<ProviderHealthReport> {
+    const start = Date.now();
+
+    this.scriptPath = await resolveGeminiScript();
+    if (!this.scriptPath) {
+      return unavailable(this.name, UNRESOLVED_DETAIL, INSTALL_REMEDY, Date.now() - start);
+    }
+
+    const timeout = probeTimeoutMs();
+    const result = await this.query(PROBE_PROMPT, timeout);
+    const elapsed = Date.now() - start;
+
+    if (result.status === "success") {
+      return ready(this.name, "Answered a live probe query.", elapsed);
+    }
+
+    if (result.status === "timeout") {
+      return unavailable(
+        this.name,
+        `Probe query did not return within ${timeout}ms.`,
+        "The CLI started but never answered. Raise COUNCIL_HEALTH_PROBE_TIMEOUT_MS if this machine is simply slow, or run `gemini -p hello` by hand to see where it stalls.",
+        elapsed
+      );
+    }
+
+    const detail = result.error ?? "Probe query failed.";
+    if (result.readiness === "unavailable") {
+      return unavailable(this.name, detail, result.remedy ?? INSTALL_REMEDY, elapsed);
+    }
+    return blocked(this.name, detail, result.remedy ?? classifyFailure(detail).remedy, elapsed);
   }
 
   async query(prompt: string, timeoutMs: number): Promise<ProviderResponse> {
@@ -91,10 +214,9 @@ export class GeminiProvider implements Provider {
         // Two different faults, and the old wording named only one of them --
         // which sent the last person who hit this to reinstall a CLI that was
         // already installed and working.
-        error:
-          "Gemini CLI could not be resolved: either it is not on PATH " +
-          "(npm install -g @google/gemini-cli), or its package is installed " +
-          "but no runnable entry point was found inside it.",
+        error: UNRESOLVED_DETAIL,
+        readiness: "unavailable",
+        remedy: INSTALL_REMEDY,
       };
     }
 
@@ -142,6 +264,9 @@ export class GeminiProvider implements Provider {
           latencyMs: Date.now() - start,
           status: "error",
           error: `Failed to spawn gemini CLI: ${err.message}`,
+          readiness: "unavailable",
+          remedy:
+            "The CLI script resolved but would not start. Check that the entry point is readable and that node can execute it.",
         });
       });
 
@@ -153,14 +278,22 @@ export class GeminiProvider implements Provider {
             response: stdout.trim(),
             latencyMs: Date.now() - start,
             status: "success",
+            readiness: "ready",
           });
         } else {
+          // The CLI writes its refusals to stderr and exits non-zero. That
+          // text is kept intact: the tier error names its own fix, and it was
+          // only ever visible at all because a failed audit leaked it.
+          const detail = stderr.trim() || `gemini CLI exited with code ${code}`;
+          const { readiness, remedy } = classifyFailure(detail);
           resolve({
             provider: this.name,
             response: "",
             latencyMs: Date.now() - start,
             status: "error",
-            error: stderr.trim() || `gemini CLI exited with code ${code}`,
+            error: detail,
+            readiness,
+            remedy,
           });
         }
       });

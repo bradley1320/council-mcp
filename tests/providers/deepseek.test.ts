@@ -289,4 +289,107 @@ describe("DeepSeekProvider", () => {
       });
     });
   });
+
+  /**
+   * Cloud mode's cheap check is "is DEEPSEEK_API_KEY set?", which a revoked
+   * key passes exactly as well as a working one. Ollama has no credentials,
+   * so its equivalent question is whether the model is actually pulled — a
+   * running server with no model is reachable and still cannot answer.
+   */
+  describe("checkHealth", () => {
+    describe("cloud mode", () => {
+      beforeEach(() => {
+        process.env["DEEPSEEK_API_KEY"] = "test-key";
+      });
+
+      it("presents the key rather than merely noting that one exists", async () => {
+        const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue({
+          ok: true,
+          status: 200,
+        } as Response);
+
+        const health = await provider.checkHealth();
+        expect(health.readiness).toBe("ready");
+        expect(fetchSpy).toHaveBeenCalledWith(
+          "https://api.deepseek.com/models",
+          expect.objectContaining({
+            headers: expect.objectContaining({ Authorization: "Bearer test-key" }),
+          })
+        );
+      });
+
+      it("reports blocked when a configured key is rejected", async () => {
+        vi.spyOn(globalThis, "fetch").mockResolvedValue({
+          ok: false,
+          status: 401,
+          text: async () => "Authentication Fails",
+        } as Response);
+
+        const health = await provider.checkHealth();
+        expect(health.readiness).toBe("blocked");
+        expect(health.remedy).toContain("DEEPSEEK_API_KEY");
+      });
+
+      it("reports unavailable when DeepSeek itself is erroring", async () => {
+        vi.spyOn(globalThis, "fetch").mockResolvedValue({
+          ok: false,
+          status: 500,
+          text: async () => "internal error",
+        } as Response);
+
+        expect((await provider.checkHealth()).readiness).toBe("unavailable");
+      });
+    });
+
+    describe("Ollama mode", () => {
+      const tags = (names: string[]) =>
+        ({
+          ok: true,
+          status: 200,
+          json: async () => ({ models: names.map((name) => ({ name })) }),
+        }) as Response;
+
+      it("reports ready when the configured model is pulled", async () => {
+        process.env["OLLAMA_MODEL"] = "deepseek-r1:14b";
+        vi.spyOn(globalThis, "fetch").mockResolvedValue(tags(["deepseek-r1:14b"]));
+
+        expect((await provider.checkHealth()).readiness).toBe("ready");
+      });
+
+      it("resolves a bare model name against its tags, the way Ollama does", async () => {
+        process.env["OLLAMA_MODEL"] = "deepseek-r1";
+        vi.spyOn(globalThis, "fetch").mockResolvedValue(tags(["deepseek-r1:14b"]));
+
+        expect((await provider.checkHealth()).readiness).toBe("ready");
+      });
+
+      it("reports blocked when the server runs but the model is missing", async () => {
+        process.env["OLLAMA_MODEL"] = "deepseek-r1";
+        vi.spyOn(globalThis, "fetch").mockResolvedValue(tags(["llama3:8b"]));
+
+        const health = await provider.checkHealth();
+        expect(health.readiness).toBe("blocked");
+        expect(health.detail).toContain("llama3:8b");
+        expect(health.remedy).toContain("ollama pull deepseek-r1");
+      });
+
+      it("does not invent a failure when the model list cannot be read", async () => {
+        vi.spyOn(globalThis, "fetch").mockResolvedValue({
+          ok: true,
+          status: 200,
+          json: async () => ({}),
+        } as Response);
+
+        expect((await provider.checkHealth()).readiness).toBe("ready");
+      });
+
+      it("reports unavailable when Ollama is not running", async () => {
+        vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("ECONNREFUSED"));
+
+        const health = await provider.checkHealth();
+        expect(health.readiness).toBe("unavailable");
+        expect(health.remedy).toContain("ollama serve");
+      });
+    });
+  });
 });

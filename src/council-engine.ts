@@ -31,23 +31,36 @@ export class CouncilEngine {
     const DEFAULT_TIMEOUT_MS = 120_000;
 
     // Get available providers, optionally filtered by user request
-    let providers = await this.registry.getAvailableProviders();
+    const resolved = await this.registry.resolveProviders();
+    let providers = resolved.available;
+    let skipped = resolved.skipped;
 
     if (input.providers && input.providers.length > 0) {
-      const requested = new Set(input.providers);
-      providers = providers.filter((p) => requested.has(p.name as "gemini" | "grok" | "deepseek"));
+      const requested = new Set<string>(input.providers);
+      providers = providers.filter((p) => requested.has(p.name));
+      skipped = skipped.filter((h) => requested.has(h.provider));
     }
 
     const providersQueried = providers.map((p) => p.name);
+
+    // A provider left out of the fan-out is a fact the caller needs. These
+    // used to disappear into a console warning, so an audit running on two
+    // members looked exactly like an audit running on three.
+    const failed: Array<{ provider: string; reason: string }> = skipped.map((h) => ({
+      provider: h.provider,
+      reason: `Skipped (${h.readiness}): ${h.detail}${h.remedy ? ` — ${h.remedy}` : ""}`,
+    }));
 
     if (providers.length === 0) {
       return {
         providers_queried: [],
         providers_responded: [],
-        providers_failed: [{
-          provider: "all",
-          reason: "All providers failed. Cannot run council audit. Check provider availability.",
-        }],
+        providers_failed: failed.length > 0
+          ? failed
+          : [{
+              provider: "all",
+              reason: "All providers failed. Cannot run council audit. Check provider availability.",
+            }],
         consensus: [],
         disagreements: [],
         recommendations: [],
@@ -73,16 +86,20 @@ export class CouncilEngine {
 
         // Check circuit breaker
         if (this.circuitBreaker && !this.circuitBreaker.isAvailable(provider.name)) {
-          return Promise.resolve({
+          return Promise.resolve<ProviderResponse>({
             provider: provider.name,
             response: "",
             latencyMs: 0,
-            status: "error" as const,
+            status: "error",
             error: `Provider ${provider.name} is unhealthy (circuit breaker open)`,
           });
         }
 
         return provider.query(prompt, timeoutMs).then((response) => {
+          // A real query outranks any synthetic probe. Feed the verdict back
+          // so status stops reporting a provider healthy while it fails
+          // every call.
+          this.registry.noteQueryOutcome(response);
           if (this.circuitBreaker) {
             if (response.status === "success") {
               this.circuitBreaker.recordSuccess(provider.name);
@@ -91,7 +108,7 @@ export class CouncilEngine {
             }
           }
           return response;
-        }).catch((err) => {
+        }).catch((err): ProviderResponse => {
           if (this.circuitBreaker) {
             this.circuitBreaker.recordFailure(provider.name);
           }
@@ -99,16 +116,16 @@ export class CouncilEngine {
             provider: provider.name,
             response: "",
             latencyMs: 0,
-            status: "error" as const,
+            status: "error",
             error: err instanceof Error ? err.message : String(err),
           };
         });
       })
     );
 
-    // Collect results
+    // Collect results — `failed` already carries anything skipped before the
+    // fan-out, so query failures append to it rather than starting fresh.
     const responses: ProviderResponse[] = [];
-    const failed: Array<{ provider: string; reason: string }> = [];
 
     for (let i = 0; i < results.length; i++) {
       const result = results[i]!;
@@ -119,9 +136,12 @@ export class CouncilEngine {
         if (response.status === "success") {
           responses.push(response);
         } else {
+          // The remedy rides along with the error: a reason that does not say
+          // what to do about it is how a tier error sat unnoticed for a week.
+          const reason = response.error ?? response.status;
           failed.push({
             provider: providerName,
-            reason: response.error ?? response.status,
+            reason: response.remedy ? `${reason} — ${response.remedy}` : reason,
           });
         }
       } else {

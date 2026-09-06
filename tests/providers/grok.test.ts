@@ -120,5 +120,92 @@ describe("GrokProvider", () => {
       );
       expect(callBody.messages[0].content).toBe("my prompt");
     });
+
+    it("classifies a rejected key as blocked, so it reads differently from an outage", async () => {
+      process.env["XAI_API_KEY"] = "revoked-key";
+      vi.spyOn(globalThis, "fetch").mockResolvedValue({
+        ok: false,
+        status: 401,
+        text: async () => "invalid api key",
+      } as Response);
+
+      const result = await provider.query("test prompt", 30000);
+      expect(result.readiness).toBe("blocked");
+      expect(result.remedy).toContain("XAI_API_KEY");
+    });
+  });
+
+  /**
+   * A key being present in .env says nothing about xAI accepting it. This is
+   * the same blindness that let a broken gemini report as available, and it
+   * would apply here the moment a key is revoked or a quota runs out.
+   */
+  describe("checkHealth", () => {
+    const okResponse = { ok: true, status: 200 } as Response;
+
+    it("reports unavailable when no key is configured at all", async () => {
+      delete process.env["XAI_API_KEY"];
+      const health = await provider.checkHealth();
+      expect(health.readiness).toBe("unavailable");
+      expect(health.remedy).toContain("XAI_API_KEY");
+    });
+
+    it("presents the key rather than merely noting that one exists", async () => {
+      process.env["XAI_API_KEY"] = "test-key";
+      const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(okResponse);
+
+      const health = await provider.checkHealth();
+      expect(health.readiness).toBe("ready");
+      expect(fetchSpy).toHaveBeenCalledWith(
+        "https://api.x.ai/v1/models",
+        expect.objectContaining({
+          headers: expect.objectContaining({ Authorization: "Bearer test-key" }),
+        })
+      );
+    });
+
+    it("reports blocked when a configured key is rejected", async () => {
+      process.env["XAI_API_KEY"] = "revoked-key";
+      vi.spyOn(globalThis, "fetch").mockResolvedValue({
+        ok: false,
+        status: 401,
+        text: async () => "invalid api key",
+      } as Response);
+
+      const health = await provider.checkHealth();
+      expect(health.readiness).toBe("blocked");
+      expect(health.detail).toContain("invalid api key");
+    });
+
+    it("reports blocked on an exhausted quota", async () => {
+      process.env["XAI_API_KEY"] = "test-key";
+      vi.spyOn(globalThis, "fetch").mockResolvedValue({
+        ok: false,
+        status: 429,
+        text: async () => "rate limit exceeded",
+      } as Response);
+
+      expect((await provider.checkHealth()).readiness).toBe("blocked");
+    });
+
+    it("reports unavailable — not blocked — when xAI itself is erroring", async () => {
+      process.env["XAI_API_KEY"] = "test-key";
+      vi.spyOn(globalThis, "fetch").mockResolvedValue({
+        ok: false,
+        status: 503,
+        text: async () => "service unavailable",
+      } as Response);
+
+      expect((await provider.checkHealth()).readiness).toBe("unavailable");
+    });
+
+    it("reports unavailable when the network is the problem, and says so", async () => {
+      process.env["XAI_API_KEY"] = "test-key";
+      vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("ENOTFOUND api.x.ai"));
+
+      const health = await provider.checkHealth();
+      expect(health.readiness).toBe("unavailable");
+      expect(health.remedy).toMatch(/network/i);
+    });
   });
 });

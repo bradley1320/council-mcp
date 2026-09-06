@@ -124,7 +124,7 @@ export async function councilPipeline(
 
     // Execute the step with per-provider timeout
     const timeoutMs = getTimeoutForProvider(config, step.provider);
-    const response = await safeQuery(provider, rolePrompt, timeoutMs, circuitBreaker);
+    const response = await safeQuery(provider, rolePrompt, timeoutMs, circuitBreaker, registry);
 
     trace.push({
       step: stepNum,
@@ -207,7 +207,8 @@ async function safeQuery(
   provider: Provider,
   prompt: string,
   timeoutMs: number,
-  circuitBreaker?: CircuitBreaker
+  circuitBreaker?: CircuitBreaker,
+  registry?: ProviderRegistry
 ): Promise<ProviderResponse> {
   if (circuitBreaker && !circuitBreaker.isAvailable(provider.name)) {
     return {
@@ -221,6 +222,8 @@ async function safeQuery(
 
   try {
     const response = await provider.query(prompt, timeoutMs);
+    // The query is a better probe than anything synthetic — record its verdict.
+    registry?.noteQueryOutcome(response);
     if (circuitBreaker) {
       if (response.status === "success") {
         circuitBreaker.recordSuccess(provider.name);

@@ -251,10 +251,16 @@ Use council_audit to review this authentication module for security issues.
 
 ### `council_status`
 
-Health check showing provider availability, classifier status, routing history stats, and configuration.
+Health check showing provider readiness, classifier status, routing history stats, and configuration.
+
+This tool **probes each provider live**, with a real authenticated request, so it takes a few
+seconds rather than milliseconds. That is deliberate. A check that only asks whether a binary
+starts or whether an API key is present will report a provider healthy while it refuses every
+single call — see [Provider readiness](#provider-readiness).
 
 **Returns:**
-- **Provider availability** — Per-provider up/down status
+- **Provider readiness** — `ready` / `blocked` / `unavailable` per provider, with the provider's own error text and a suggested fix
+- **Warnings** — Surfaced at the top level when a provider is reachable but refusing requests
 - **Classifier layer health** — Heuristic, semantic, and LLM layers with individual status
 - **Routing history stats** — Total records, date range, recent success rate
 - **Router config** — Version, exploration rate, auto-approve threshold, fallback strategy
@@ -264,23 +270,47 @@ Health check showing provider availability, classifier status, routing history s
 
 ```json
 {
-  "providers": {
-    "gemini": { "status": "available" },
-    "grok": { "status": "available" },
-    "deepseek": { "status": "available", "mode": "cloud" }
-  },
-  "router": {
-    "status": "operational",
-    "classifier_layers": {
-      "heuristic": "active",
-      "semantic": "active",
-      "llm": "active"
+  "providers": [
+    {
+      "name": "gemini",
+      "available": false,
+      "readiness": "blocked",
+      "detail": "Error authenticating: IneligibleTierError: This client is no longer supported for Gemini Code Assist for individuals…",
+      "remedy": "gemini-cli runs but its account was refused. Run `gemini` interactively and re-authenticate. …",
+      "probe_latency_ms": 3154
     },
-    "embedding_model": "all-MiniLM-L6-v2",
-    "reference_vectors_loaded": 90,
-    "routing_history_entries": 1247,
-    "config_version": "2.0"
-  }
+    {
+      "name": "grok",
+      "available": true,
+      "readiness": "ready",
+      "detail": "xAI accepted the API key.",
+      "probe_latency_ms": 192
+    },
+    {
+      "name": "deepseek",
+      "available": true,
+      "readiness": "ready",
+      "detail": "DeepSeek accepted the API key.",
+      "probe_latency_ms": 412
+    }
+  ],
+  "available_count": 2,
+  "total_count": 3,
+  "warnings": [
+    "gemini is reachable but refusing requests: Error authenticating: IneligibleTierError…"
+  ],
+  "classifier": {
+    "heuristic": { "status": "ready" },
+    "semantic": { "status": "ready" },
+    "llm": { "status": "ready" }
+  },
+  "history": {
+    "totalRecords": 3931,
+    "dateRange": { "earliest": "…", "latest": "…" },
+    "recentSuccessRate": 0.54
+  },
+  "router_config": { "version": "2.0", "exploration_rate": 0.05 },
+  "circuit_breaker": {}
 }
 ```
 
@@ -367,6 +397,31 @@ The routing behavior is configured in `config/routing_config.yaml`. Key settings
 | **DeepSeek** | Cloud API or Ollama | Set `DEEPSEEK_API_KEY` for cloud, or install [Ollama](https://ollama.ai) + `ollama pull deepseek-r1` for local |
 
 The server gracefully degrades — if a provider is unavailable, it routes to the others. Two opinions are better than none.
+
+### Provider readiness
+
+Availability is reported in three states, not two, because "the binary runs" and "the provider can
+answer" are different questions:
+
+| State | Meaning | What to do |
+|-------|---------|-----------|
+| `ready` | A live authenticated probe got an answer back. | Nothing. |
+| `blocked` | We reached the provider and it refused: bad or revoked key, wrong account tier, exhausted quota, untrusted workspace. | Fix the credentials or permissions. `council_status` prints the provider's own error and a suggested remedy. |
+| `unavailable` | We never reached it: not installed, no key configured, network down, provider 5xx. | Install or configure it, or wait out the outage. |
+
+A `blocked` provider is skipped for routing, and the reason travels with the result — it appears in
+`providers_failed[]` on an audit and in `warnings` on `council_status`, rather than disappearing
+into a log line.
+
+**Two things specifically catch out the Gemini CLI**, and both look identical to a plain
+availability check because `gemini --version` exits 0 through both of them:
+
+- **Wrong account or tier.** An `IneligibleTierError` naming `free-tier` when you pay for Pro means
+  the CLI is signed into a different Google account than you expect, or that plan needs an API key
+  rather than the CLI's default personal OAuth. Run `gemini` interactively to re-authenticate.
+- **Untrusted workspace.** The CLI refuses to run in a directory it has not been told to trust, and
+  it inherits whatever directory the MCP server was started in. Set `GEMINI_CLI_TRUST_WORKSPACE=true`
+  in `.env` (the spawned CLI inherits it), or trust that directory once in interactive mode.
 
 ## Add to Claude Code
 

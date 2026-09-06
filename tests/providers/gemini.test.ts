@@ -56,6 +56,19 @@ function mockInstalledCli(entry: string, present: string[] = [entry]) {
   );
 }
 
+/** Verbatim from gemini-cli 0.58 on an account it will not serve. */
+const TIER_ERROR =
+  "Error authenticating: IneligibleTierError: This client is no longer supported for " +
+  "Gemini Code Assist for individuals. To continue using Gemini, please migrate to the " +
+  "Antigravity suite of products: https://antigravity.google\n" +
+  "  ineligibleTiers: [ { reasonCode: 'UNSUPPORTED_CLIENT', tierId: 'free-tier' } ]";
+
+/** The second gate, which fires independently of authentication. */
+const TRUST_ERROR =
+  "Gemini CLI is not running in a trusted directory. To proceed, either use `--skip-trust`, " +
+  "set the `GEMINI_CLI_TRUST_WORKSPACE=true` environment variable, or trust this directory " +
+  "in interactive mode.";
+
 describe("GeminiProvider", () => {
   let provider: GeminiProvider;
 
@@ -241,6 +254,140 @@ describe("GeminiProvider", () => {
       expect(spawnArgs).toContain("test prompt");
 
       vi.unstubAllEnvs();
+    });
+
+    it("classifies an auth refusal so callers can tell it from a missing install", async () => {
+      const proc = createMockChildProcess();
+      vi.mocked(child_process.spawn).mockReturnValue(proc as never);
+
+      const promise = provider.query("test prompt", 30000);
+      setTimeout(() => {
+        proc.stdout.push(null);
+        proc.stderr.push(TIER_ERROR);
+        proc.stderr.push(null);
+        proc.emit("close", 1);
+      }, 10);
+
+      const result = await promise;
+      expect(result.readiness).toBe("blocked");
+      expect(result.remedy).toMatch(/re-authenticate/i);
+      expect(result.error).toContain("IneligibleTierError");
+    });
+  });
+
+  /**
+   * The bug these cover: `--version` exits 0 on a CLI that is authenticated as
+   * nobody, so the council reported gemini available while it failed every
+   * single query. A probe that does not reach the model cannot see that.
+   */
+  describe("checkHealth", () => {
+    /** One resolve of the CLI path, then one spawned probe query. */
+    function mockProbe(opts: { code?: number; stdout?: string; stderr?: string; hang?: boolean }) {
+      mockExecFileSequence([{ err: null, stdout: "/usr/local/bin/gemini\n" }]);
+      const proc = createMockChildProcess();
+      vi.mocked(child_process.spawn).mockReturnValue(proc as never);
+
+      if (!opts.hang) {
+        setTimeout(() => {
+          if (opts.stdout) proc.stdout.push(opts.stdout);
+          proc.stdout.push(null);
+          if (opts.stderr) proc.stderr.push(opts.stderr);
+          proc.stderr.push(null);
+          proc.emit("close", opts.code ?? 0);
+        }, 10);
+      }
+      return proc;
+    }
+
+    it("reports blocked when the CLI runs fine but cannot authenticate", async () => {
+      // The exact shape of the regression: the cheap check passes...
+      mockExecFileSequence([
+        { err: null, stdout: "/usr/local/bin/gemini\n" },
+        { err: null, stdout: "0.58.0" },
+      ]);
+      expect(await provider.isAvailable()).toBe(true);
+
+      // ...and the live probe still finds a provider that cannot answer.
+      vi.restoreAllMocks();
+      mockInstalledCli("bundle/gemini.js");
+      mockProbe({ code: 1, stderr: TIER_ERROR });
+
+      const health = await provider.checkHealth();
+      expect(health.readiness).toBe("blocked");
+      expect(health.readiness).not.toBe("ready");
+    });
+
+    it("keeps the CLI's own words — they name the actual fix", async () => {
+      mockProbe({ code: 1, stderr: TIER_ERROR });
+
+      const health = await provider.checkHealth();
+      expect(health.detail).toContain("IneligibleTierError");
+      expect(health.detail).toContain("antigravity.google");
+      expect(health.remedy).toMatch(/re-authenticate/i);
+      expect(health.remedy).toMatch(/GEMINI_API_KEY|different Google account/i);
+    });
+
+    it("names the trust fix when the CLI refuses its working directory", async () => {
+      mockProbe({ code: 55, stderr: TRUST_ERROR });
+
+      const health = await provider.checkHealth();
+      expect(health.readiness).toBe("blocked");
+      expect(health.remedy).toContain("GEMINI_CLI_TRUST_WORKSPACE");
+    });
+
+    it("reports both fixes when both gates fire on one run", async () => {
+      // What the CLI actually does: refuses the directory AND the account.
+      // Reporting only the first leaves it exactly as broken.
+      mockProbe({ code: 55, stderr: `${TIER_ERROR}\n${TRUST_ERROR}` });
+
+      const health = await provider.checkHealth();
+      expect(health.remedy).toContain("GEMINI_CLI_TRUST_WORKSPACE");
+      expect(health.remedy).toMatch(/re-authenticate/i);
+    });
+
+    it("still reports blocked for a failure it cannot classify", async () => {
+      mockProbe({ code: 3, stderr: "something nobody has seen before" });
+
+      const health = await provider.checkHealth();
+      expect(health.readiness).toBe("blocked");
+      expect(health.detail).toContain("something nobody has seen before");
+    });
+
+    it("reports ready when the probe query is actually answered", async () => {
+      mockProbe({ code: 0, stdout: "OK" });
+
+      const health = await provider.checkHealth();
+      expect(health.readiness).toBe("ready");
+    });
+
+    it("reports unavailable — not blocked — when no CLI can be resolved", async () => {
+      mockExecFileSequence([{ err: new Error("not found"), stdout: "" }]);
+
+      const health = await provider.checkHealth();
+      expect(health.readiness).toBe("unavailable");
+      expect(health.remedy).toContain("npm install -g @google/gemini-cli");
+    });
+
+    it("reports unavailable when the probe hangs — a stall is not a refusal", async () => {
+      vi.stubEnv("COUNCIL_HEALTH_PROBE_TIMEOUT_MS", "50");
+      const proc = mockProbe({ hang: true });
+
+      const health = await provider.checkHealth();
+      expect(health.readiness).toBe("unavailable");
+      expect(proc.kill).toHaveBeenCalledWith("SIGTERM");
+      vi.unstubAllEnvs();
+    });
+
+    it("probes with the same flags a real query uses", async () => {
+      // A probe more permissive than the real call would pass on a CLI that
+      // then fails every real one — the same bug, one layer down.
+      mockProbe({ code: 0, stdout: "OK" });
+      await provider.checkHealth();
+
+      const spawnArgs = vi.mocked(child_process.spawn).mock.lastCall![1] as string[];
+      expect(spawnArgs).toContain("-p");
+      expect(spawnArgs).not.toContain("--skip-trust");
+      expect(spawnArgs).not.toContain("--yolo");
     });
   });
 });
