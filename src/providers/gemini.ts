@@ -200,8 +200,8 @@ export class GeminiProvider implements Provider {
     if (result.status === "timeout") {
       return unavailable(
         this.name,
-        `Probe query did not return within ${timeout}ms.`,
-        "The CLI started but never answered. Raise COUNCIL_HEALTH_PROBE_TIMEOUT_MS if this machine is simply slow, or run `gemini -p hello` by hand to see where it stalls.",
+        result.error ?? `Probe query did not return within ${timeout}ms.`,
+        "The CLI started but never answered. A 503 or quota message in the output above means Google is refusing the request and the CLI is retrying it silently — wait it out. Otherwise raise COUNCIL_HEALTH_PROBE_TIMEOUT_MS, or run `gemini -p hello` by hand to see where it stalls.",
         elapsed
       );
     }
@@ -258,12 +258,19 @@ export class GeminiProvider implements Provider {
 
       const timer = setTimeout(() => {
         proc.kill("SIGTERM");
+        // The CLI retries a failing backend quietly rather than exiting, so a
+        // stall usually has the real reason already sitting in its output -- a
+        // 503, a quota message. Discarding that buffer leaves the operator
+        // holding "it was slow", which names nothing they can act on.
+        const captured = (stderr.trim() || stdout.trim()).slice(-400);
         resolve({
           provider: this.name,
           response: "",
           latencyMs: Date.now() - start,
           status: "timeout",
-          error: `Timed out after ${timeoutMs}ms`,
+          error: captured
+            ? `Timed out after ${timeoutMs}ms. Last output from the CLI: ${captured}`
+            : `Timed out after ${timeoutMs}ms`,
         });
       }, timeoutMs);
 

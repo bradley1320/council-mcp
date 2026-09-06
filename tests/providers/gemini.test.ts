@@ -378,6 +378,22 @@ describe("GeminiProvider", () => {
       vi.unstubAllEnvs();
     });
 
+    it("surfaces what the CLI printed before it stalled", async () => {
+      // The CLI retries a 503 quietly instead of exiting, so the reason is in
+      // the buffer while the process looks merely slow. Reporting only "it
+      // timed out" hides an upstream outage behind a latency complaint.
+      vi.stubEnv("COUNCIL_HEALTH_PROBE_TIMEOUT_MS", "60");
+      mockExecFileSequence([{ err: null, stdout: "/usr/local/bin/gemini\n" }]);
+      const proc = createMockChildProcess();
+      vi.mocked(child_process.spawn).mockReturnValue(proc as never);
+      setTimeout(() => proc.stderr.push("ApiError: overloaded\n  status: 503"), 5);
+
+      const health = await provider.checkHealth();
+      expect(health.detail).toContain("503");
+      expect(health.remedy).toContain("503");
+      vi.unstubAllEnvs();
+    });
+
     it("probes with the same flags a real query uses", async () => {
       // A probe more permissive than the real call would pass on a CLI that
       // then fails every real one — the same bug, one layer down.
