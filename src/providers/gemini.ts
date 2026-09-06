@@ -24,7 +24,18 @@ const FALLBACK_ENTRIES = [
  */
 const PROBE_PROMPT = "Respond with the word OK and nothing else.";
 
-const DEFAULT_PROBE_TIMEOUT_MS = 30_000;
+/**
+ * Matches the timeout gemini's own profile in routing_config.yaml carries
+ * (`default_timeout_ms: 180000`, against `avg_latency_ms: 80000`).
+ *
+ * This was 30s, picked from watching the failure cases return in 2-4s and one
+ * lucky success in 8s. That is far under what this CLI actually costs, and a
+ * healthy gemini answering slowly got reported `unavailable` — a false
+ * negative, which is the same failure as the false positive this probe exists
+ * to remove, only inverted. A probe ceiling has to come from the provider's
+ * real latency, not from how fast it fails.
+ */
+const DEFAULT_PROBE_TIMEOUT_MS = 180_000;
 
 function probeTimeoutMs(): number {
   const raw = parseInt(process.env["COUNCIL_HEALTH_PROBE_TIMEOUT_MS"] ?? "", 10);
