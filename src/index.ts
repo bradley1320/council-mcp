@@ -21,6 +21,7 @@ import { buildRecord, logRecord } from "./telemetry/history-logger.js";
 import { parseHistory, analyzeHistory } from "./telemetry/history-analyzer.js";
 import { isSemanticLayerReady } from "./router/semantic-layer.js";
 import { CircuitBreaker } from "./router/circuit-breaker.js";
+import { truncateDetail } from "./providers/health.js";
 import type { Strategy, ProviderName } from "./config/taxonomy.js";
 
 // Load .env from project root
@@ -246,10 +247,12 @@ server.tool(
 
     // A provider that runs but refuses every call is the failure this whole
     // check exists to catch. Say so at the top level so it cannot be missed
-    // in a long status blob.
+    // in a long status blob -- which means keeping it short. The full text is
+    // already on the provider entry above; repeating all of it here just
+    // rebuilds the wall of output this line is meant to cut through.
     const warnings = health
       .filter((h) => h.readiness === "blocked")
-      .map((h) => `${h.provider} is reachable but refusing requests: ${h.detail}`);
+      .map((h) => `${h.provider} is reachable but refusing requests: ${truncateDetail(h.detail, 140)}`);
 
     // Classifier layer health
     const classifierHealth = {
