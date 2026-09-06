@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { resolve, dirname } from "path";
 import { fileURLToPath } from "url";
 import { loadRoutingConfig } from "../../src/config/routing-config.js";
+import type { RoutingConfig } from "../../src/config/routing-config.js";
 import { ProviderRegistry } from "../../src/providers/registry.js";
 import type { Provider } from "../../src/providers/provider.js";
 import type { ClassificationResult } from "../../src/config/taxonomy.js";
@@ -9,7 +10,22 @@ import { clearPendingApprovals, getPendingApproval } from "../../src/router/appr
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const configPath = resolve(__dirname, "..", "..", "config", "routing_config.yaml");
-const config = loadRoutingConfig(configPath);
+
+/**
+ * Exploration is pinned off, because the shipped config turns it on.
+ *
+ * `exploration_rate: 0.05` sends one single-strategy route in twenty to a
+ * non-primary provider on purpose, so any test asserting *which* provider ran
+ * fails about 5% of the time. Every other suite that asserts a provider
+ * already pins this to 0; this file did not, and it went red on main while
+ * passing on the PR immediately before it. Nothing here tests exploration --
+ * v2-tools.test.ts covers that with a rate of 1.0.
+ */
+const shippedConfig = loadRoutingConfig(configPath);
+const config: RoutingConfig = {
+  ...shippedConfig,
+  classifier: { ...shippedConfig.classifier, exploration_rate: 0 },
+};
 
 // Mock the classifier
 vi.mock("../../src/router/classifier.js", () => ({
