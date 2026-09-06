@@ -1,10 +1,13 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { GeminiProvider } from "../../src/providers/gemini.js";
 import * as child_process from "node:child_process";
+import * as fs from "node:fs";
 import { EventEmitter } from "node:events";
 import { Readable } from "node:stream";
+import { sep } from "node:path";
 
 vi.mock("node:child_process");
+vi.mock("node:fs");
 
 function createMockChildProcess() {
   const proc = new EventEmitter() as EventEmitter & {
@@ -36,12 +39,30 @@ function mockExecFileSequence(responses: Array<{ err: Error | null; stdout: stri
   );
 }
 
+/**
+ * Pretend gemini-cli is installed, declaring `entry` as its bin.
+ *
+ * Every one of these tests used to pass without a filesystem at all, because
+ * resolution never checked the path it built. That is exactly the bug: the
+ * package moved its entry from dist/index.js to bundle/gemini.js and the
+ * resolver went on confidently returning a path to nothing.
+ */
+function mockInstalledCli(entry: string, present: string[] = [entry]) {
+  vi.mocked(fs.readFileSync).mockReturnValue(
+    JSON.stringify({ bin: { gemini: entry } }) as never
+  );
+  vi.mocked(fs.existsSync).mockImplementation((p) =>
+    present.some((rel) => String(p).endsWith(rel.replace(/\//g, sep)))
+  );
+}
+
 describe("GeminiProvider", () => {
   let provider: GeminiProvider;
 
   beforeEach(() => {
     provider = new GeminiProvider();
     vi.restoreAllMocks();
+    mockInstalledCli("bundle/gemini.js");
   });
 
   it("should have the correct name", () => {
@@ -66,6 +87,43 @@ describe("GeminiProvider", () => {
 
       const result = await provider.isAvailable();
       expect(result).toBe(false);
+    });
+
+    it("resolves the entry point the package declares, not a remembered one", async () => {
+      // The regression. gemini-cli 0.58 ships bundle/gemini.js and has no
+      // dist/ at all; the old resolver returned the dist path regardless and
+      // the CLI read as uninstalled.
+      mockInstalledCli("bundle/gemini.js");
+      mockExecFileSequence([
+        { err: null, stdout: "/usr/local/bin/gemini\n" },
+        { err: null, stdout: "0.58.0" },
+      ]);
+
+      expect(await provider.isAvailable()).toBe(true);
+    });
+
+    it("falls back to a known layout when the manifest cannot be read", async () => {
+      vi.mocked(fs.readFileSync).mockImplementation(() => {
+        throw new Error("ENOENT");
+      });
+      vi.mocked(fs.existsSync).mockImplementation((p) =>
+        String(p).endsWith(["bundle", "gemini.js"].join(sep))
+      );
+      mockExecFileSequence([
+        { err: null, stdout: "/usr/local/bin/gemini\n" },
+        { err: null, stdout: "0.58.0" },
+      ]);
+
+      expect(await provider.isAvailable()).toBe(true);
+    });
+
+    it("returns false when the package is installed but has no runnable entry", async () => {
+      // Distinct from "not on PATH", and the case that made this bug look
+      // like a missing install for as long as it did.
+      mockInstalledCli("bundle/gemini.js", []);
+      mockExecFileSequence([{ err: null, stdout: "/usr/local/bin/gemini\n" }]);
+
+      expect(await provider.isAvailable()).toBe(false);
     });
 
     it("should return false when version check fails", async () => {
@@ -157,7 +215,7 @@ describe("GeminiProvider", () => {
       const freshProvider = new GeminiProvider();
       const result = await freshProvider.query("test prompt", 30000);
       expect(result.status).toBe("error");
-      expect(result.error).toContain("Gemini CLI not found");
+      expect(result.error).toContain("could not be resolved");
     });
 
     it("should pass GEMINI_MODEL env var as -m flag", async () => {
