@@ -17,7 +17,7 @@ import { initSemanticLayer } from "./router/semantic-layer.js";
 import { councilClassify } from "./tools/council-classify.js";
 import { councilRoute } from "./tools/council-route.js";
 import { councilPipeline } from "./tools/council-pipeline.js";
-import { buildRecord, logRecord } from "./telemetry/history-logger.js";
+import { buildRecord, logRecord, getHistoryPath } from "./telemetry/history-logger.js";
 import { parseHistory, analyzeHistory } from "./telemetry/history-analyzer.js";
 import { isSemanticLayerReady } from "./router/semantic-layer.js";
 import { CircuitBreaker } from "./router/circuit-breaker.js";
@@ -273,8 +273,7 @@ server.tool(
     } = { totalRecords: 0, dateRange: null, recentSuccessRate: null };
 
     try {
-      const historyPath = resolve(__dirname, "..", "data", "routing_history.json");
-      const content = readFileSync(historyPath, "utf8");
+      const content = readFileSync(getHistoryPath(), "utf8");
       const records = parseHistory(content);
       if (records.length > 0) {
         const analysis = analyzeHistory(records);

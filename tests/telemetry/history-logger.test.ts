@@ -8,6 +8,7 @@ import {
   hashPrompt,
   setHistoryPath,
   resetHistoryPath,
+  getHistoryPath,
 } from "../../src/telemetry/history-logger.js";
 import { RoutingRecordSchema } from "../../src/telemetry/history-schema.js";
 
@@ -25,6 +26,37 @@ describe("HistoryLogger", () => {
       const dir = resolve(tmpPath, "..");
       if (existsSync(dir)) rmdirSync(dir);
     } catch { /* ignore cleanup errors */ }
+  });
+
+  describe("getHistoryPath", () => {
+    const realHistory = resolve(__dirname, "..", "..", "data", "routing_history.json");
+
+    afterEach(() => {
+      vi.unstubAllEnvs();
+    });
+
+    it("never points the suite at the real history file", () => {
+      // Every run used to append its mocked routes to data/routing_history.json.
+      resetHistoryPath();
+      expect(getHistoryPath()).not.toBe(realHistory);
+    });
+
+    it("honours COUNCIL_HISTORY_PATH", () => {
+      resetHistoryPath();
+      vi.stubEnv("COUNCIL_HISTORY_PATH", "/somewhere/else.jsonl");
+      expect(getHistoryPath()).toBe("/somewhere/else.jsonl");
+    });
+
+    it("lets setHistoryPath outrank the environment", () => {
+      vi.stubEnv("COUNCIL_HISTORY_PATH", "/somewhere/else.jsonl");
+      expect(getHistoryPath()).toBe(tmpPath);
+    });
+
+    it("falls back to data/routing_history.json when nothing is set", () => {
+      resetHistoryPath();
+      vi.stubEnv("COUNCIL_HISTORY_PATH", "");
+      expect(getHistoryPath()).toBe(realHistory);
+    });
   });
 
   describe("hashPrompt", () => {
