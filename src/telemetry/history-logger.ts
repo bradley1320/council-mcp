@@ -61,6 +61,11 @@ export function buildRecord(params: {
   classifierConfidence: number;
   strategy: string;
   providersUsed: string[];
+  /**
+   * Required, not defaulted: a caller that forgot it would log "nobody
+   * failed", which is how every provider came to read 100% in the first place.
+   */
+  providersFailed: string[];
   fallbackTriggered: boolean;
   explorationRoute: boolean;
   humanApproved: boolean | null;
@@ -79,6 +84,7 @@ export function buildRecord(params: {
     classifier_confidence: params.classifierConfidence,
     selected_strategy: params.strategy as RoutingRecord["selected_strategy"],
     providers_used: params.providersUsed,
+    providers_failed: params.providersFailed,
     fallback_triggered: params.fallbackTriggered,
     exploration_route: params.explorationRoute,
     human_approved: params.humanApproved,

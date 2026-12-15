@@ -200,6 +200,11 @@ server.tool(
       classifierConfidence: 1.0,
       strategy: "consensus",
       providersUsed: result.providers_responded ?? [],
+      // Asked and did not answer usably: errors, timeouts, junk-filtered
+      // replies. Providers skipped before the fan-out were never asked.
+      providersFailed: result.providers_queried.filter(
+        (p) => !(result.providers_responded ?? []).includes(p)
+      ),
       fallbackTriggered: false,
       explorationRoute: false,
       humanApproved: null,

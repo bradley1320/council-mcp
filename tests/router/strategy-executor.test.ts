@@ -87,6 +87,8 @@ describe("StrategyExecutor", () => {
       expect(result.responses).toHaveLength(1);
       expect(result.responses[0].provider).toBe("grok");
       expect(result.fallbackTriggered).toBe(true);
+      // The failed primary must be reported, or telemetry never charges it.
+      expect(result.failedProviders).toEqual(["deepseek"]);
     });
 
     it("should try any remaining provider if primary and fallback both fail", async () => {
@@ -102,6 +104,7 @@ describe("StrategyExecutor", () => {
       expect(result.responses).toHaveLength(1);
       expect(result.responses[0].provider).toBe("gemini");
       expect(result.fallbackTriggered).toBe(true);
+      expect(result.failedProviders).toEqual(["deepseek", "grok"]);
     });
 
     it("should return empty responses when all providers fail", async () => {
@@ -116,6 +119,7 @@ describe("StrategyExecutor", () => {
 
       expect(result.responses).toHaveLength(0);
       expect(result.fallbackTriggered).toBe(true);
+      expect(result.failedProviders).toEqual(["deepseek", "grok", "gemini"]);
     });
 
     it("should route to correct primary for code-reasoning (grok)", async () => {
@@ -204,6 +208,23 @@ describe("StrategyExecutor", () => {
       const providers = result.responses.map((r) => r.provider);
       expect(providers).toContain("deepseek");
       expect(providers).toContain("gemini");
+      expect(result.failedProviders).toEqual(["grok"]);
+    });
+
+    it("counts a reply the junk filter dropped as a failure, and never charges claude", async () => {
+      const deepseek = mockProvider("deepseek", true, { response: "deepseek OK — this is a thorough analysis of the given prompt" });
+      const grok = mockProvider("grok", true, { response: "ok" }); // too short: filtered as junk
+      const gemini = mockProvider("gemini", true, { response: "gemini OK — comprehensive analysis of the given prompt as requested" });
+      registry.register(deepseek);
+      registry.register(grok);
+      registry.register(gemini);
+
+      const result = await executeStrategy(
+        config, registry, "consensus", "audit", "test",
+        undefined, undefined, undefined, undefined, "x" // claude_analysis: junk too
+      );
+
+      expect(result.failedProviders).toEqual(["grok"]);
     });
 
     it("should return empty consensus when no providers are available", async () => {
@@ -272,6 +293,7 @@ describe("StrategyExecutor", () => {
       expect(result.responses[0].status).toBe("success");
       expect(result.responses[1].status).toBe("error");
       expect(result.responses[2].status).toBe("success");
+      expect(result.failedProviders).toEqual(["grok"]);
     });
   });
 

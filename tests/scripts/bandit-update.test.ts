@@ -1,12 +1,19 @@
 import { describe, it, expect } from "vitest";
 import {
-  computeWinRates,
+  computeAnswerRates,
   computeSuggestedStrengths,
   generateConfigDiff,
   runBanditUpdate,
 } from "../../scripts/bandit-update.js";
 import type { RoutingRecord } from "../../src/telemetry/history-schema.js";
 
+/**
+ * Shaped like what the logger really writes: providers_used holds only the
+ * providers that answered, and failures sit in providers_failed. The old
+ * fixtures paired providers_used: ["grok"] with success: false, a record the
+ * logger never produced, which is how the tests passed while every real
+ * provider read 100%.
+ */
 function makeRecord(overrides: Partial<RoutingRecord> = {}): RoutingRecord {
   return {
     timestamp: new Date().toISOString(),
@@ -17,6 +24,7 @@ function makeRecord(overrides: Partial<RoutingRecord> = {}): RoutingRecord {
     classifier_confidence: 0.91,
     selected_strategy: "single",
     providers_used: ["grok"],
+    providers_failed: [],
     fallback_triggered: false,
     exploration_route: false,
     human_approved: null,
@@ -30,118 +38,101 @@ function makeRecord(overrides: Partial<RoutingRecord> = {}): RoutingRecord {
 }
 
 describe("BanditUpdate", () => {
-  describe("computeWinRates", () => {
-    it("should compute win rates from recent records", () => {
+  describe("computeAnswerRates", () => {
+    it("counts answers and failures per provider per category", () => {
       const records = [
-        makeRecord({ providers_used: ["grok"], task_type: "code-reasoning", success: true }),
-        makeRecord({ providers_used: ["grok"], task_type: "code-reasoning", success: true }),
-        makeRecord({ providers_used: ["grok"], task_type: "code-reasoning", success: false }),
-        makeRecord({ providers_used: ["deepseek"], task_type: "quick-check", success: true }),
+        makeRecord({ providers_used: ["grok"] }),
+        makeRecord({ providers_used: ["grok"] }),
+        // grok failed, deepseek (fallback) answered
+        makeRecord({ providers_used: ["deepseek"], providers_failed: ["grok"], fallback_triggered: true }),
+        makeRecord({ providers_used: ["deepseek"], task_type: "quick-check" }),
       ];
 
-      const rates = computeWinRates(records, 30);
+      const rates = computeAnswerRates(records, 30);
 
-      const grokCode = rates.get("grok:code-reasoning");
-      expect(grokCode).toBeDefined();
-      expect(grokCode!.wins).toBe(2);
-      expect(grokCode!.total).toBe(3);
-
-      const dsQuick = rates.get("deepseek:quick-check");
-      expect(dsQuick).toBeDefined();
-      expect(dsQuick!.wins).toBe(1);
-      expect(dsQuick!.total).toBe(1);
+      expect(rates.get("grok:code-reasoning")).toEqual({ answered: 2, asked: 3 });
+      expect(rates.get("deepseek:code-reasoning")).toEqual({ answered: 1, asked: 1 });
+      expect(rates.get("deepseek:quick-check")).toEqual({ answered: 1, asked: 1 });
     });
 
-    it("should filter records outside the time window", () => {
-      const oldDate = new Date(Date.now() - 60 * 24 * 60 * 60 * 1000).toISOString(); // 60 days ago
+    it("charges a failure even when nobody answered", () => {
       const records = [
-        makeRecord({ timestamp: oldDate, providers_used: ["grok"], success: true }),
-        makeRecord({ providers_used: ["grok"], success: true }), // today
+        makeRecord({ providers_used: [], providers_failed: ["grok", "deepseek"], success: false }),
       ];
 
-      const rates = computeWinRates(records, 30);
-      const grok = rates.get("grok:code-reasoning");
-      expect(grok!.total).toBe(1); // Only the recent one
+      const rates = computeAnswerRates(records, 30);
+      expect(rates.get("grok:code-reasoning")).toEqual({ answered: 0, asked: 1 });
+      expect(rates.get("deepseek:code-reasoning")).toEqual({ answered: 0, asked: 1 });
     });
 
-    it("should handle empty records", () => {
-      const rates = computeWinRates([], 30);
+    it("skips records written before failures were tracked", () => {
+      const legacy = makeRecord({ providers_used: ["grok"] });
+      delete legacy.providers_failed;
+
+      const rates = computeAnswerRates([legacy], 30);
       expect(rates.size).toBe(0);
+    });
+
+    it("never scores claude, whose text is passed in rather than asked for", () => {
+      const rates = computeAnswerRates(
+        [makeRecord({ providers_used: ["grok", "claude"], selected_strategy: "consensus" })],
+        30
+      );
+      expect(rates.has("claude:code-reasoning")).toBe(false);
+      expect(rates.get("grok:code-reasoning")).toEqual({ answered: 1, asked: 1 });
+    });
+
+    it("filters records outside the time window", () => {
+      const oldDate = new Date(Date.now() - 60 * 24 * 60 * 60 * 1000).toISOString();
+      const records = [
+        makeRecord({ timestamp: oldDate }),
+        makeRecord(),
+      ];
+
+      const rates = computeAnswerRates(records, 30);
+      expect(rates.get("grok:code-reasoning")!.asked).toBe(1);
+    });
+
+    it("handles empty records", () => {
+      expect(computeAnswerRates([], 30).size).toBe(0);
     });
   });
 
   describe("computeSuggestedStrengths", () => {
-    it("should blend empirical data with current strengths using EMA", () => {
-      const winRates = new Map([
-        ["grok:code-reasoning", { wins: 9, total: 10 }], // 90% win rate → 9.0 empirical
-      ]);
+    it("blends the answer rate with current strengths using EMA", () => {
+      const rates = new Map([["grok:code-reasoning", { answered: 9, asked: 10 }]]);
+      const scores = computeSuggestedStrengths(rates, { "code-reasoning": { grok: 7.0 } }, 0.3);
 
-      const currentStrengths = {
-        "code-reasoning": { grok: 7.0, deepseek: 8.0 },
-      };
-
-      const scores = computeSuggestedStrengths(winRates, currentStrengths, 0.3);
       expect(scores).toHaveLength(1);
-
-      const grok = scores[0];
-      expect(grok.provider).toBe("grok");
-      expect(grok.category).toBe("code-reasoning");
-      expect(grok.empiricalWinRate).toBeCloseTo(0.9);
-      // EMA: 0.3 * 9.0 + 0.7 * 7.0 = 2.7 + 4.9 = 7.6
-      expect(grok.suggestedStrength).toBeCloseTo(7.6, 0);
-      expect(grok.delta).toBeCloseTo(0.6, 0);
+      expect(scores[0].answerRate).toBeCloseTo(0.9);
+      expect(scores[0].sampleCount).toBe(10);
+      // 0.3 * 9.0 + 0.7 * 7.0 = 7.6
+      expect(scores[0].suggestedStrength).toBeCloseTo(7.6, 1);
+      expect(scores[0].delta).toBeCloseTo(0.6, 1);
     });
 
-    it("should default to 5.0 when no current strength exists", () => {
-      const winRates = new Map([
-        ["gemini:creative", { wins: 8, total: 10 }],
-      ]);
-
-      const scores = computeSuggestedStrengths(winRates, {}, 0.5);
-      const gemini = scores[0];
-      // EMA: 0.5 * 8.0 + 0.5 * 5.0 = 4.0 + 2.5 = 6.5
-      expect(gemini.suggestedStrength).toBeCloseTo(6.5, 0);
+    it("defaults to 5.0 when no current strength exists", () => {
+      const rates = new Map([["gemini:creative", { answered: 8, asked: 10 }]]);
+      const scores = computeSuggestedStrengths(rates, {}, 0.5);
+      // 0.5 * 8.0 + 0.5 * 5.0 = 6.5
+      expect(scores[0].suggestedStrength).toBeCloseTo(6.5, 1);
     });
 
-    it("should clamp values to 0-10 range", () => {
-      const winRates = new Map([
-        ["grok:code-reasoning", { wins: 10, total: 10 }], // 100% → 10.0
-      ]);
-
-      const currentStrengths = {
-        "code-reasoning": { grok: 9.5 },
-      };
-
-      // EMA: 1.0 * 10.0 + 0.0 * 9.5 = 10.0 (at boundary)
-      const scores = computeSuggestedStrengths(winRates, currentStrengths, 1.0);
+    it("clamps values to the 0-10 range", () => {
+      const rates = new Map([["grok:code-reasoning", { answered: 10, asked: 10 }]]);
+      const scores = computeSuggestedStrengths(rates, { "code-reasoning": { grok: 9.5 } }, 1.0);
       expect(scores[0].suggestedStrength).toBeLessThanOrEqual(10);
       expect(scores[0].suggestedStrength).toBeGreaterThanOrEqual(0);
     });
   });
 
   describe("generateConfigDiff", () => {
-    it("should generate human-readable diff", () => {
-      const scores = [
-        {
-          provider: "grok",
-          category: "code-reasoning",
-          empiricalWinRate: 0.9,
-          sampleCount: 10,
-          currentStrength: 9.0,
-          suggestedStrength: 9.3,
-          delta: 0.3,
-        },
-        {
-          provider: "deepseek",
-          category: "code-reasoning",
-          empiricalWinRate: 0.7,
-          sampleCount: 5,
-          currentStrength: 8.5,
-          suggestedStrength: 7.9,
-          delta: -0.6,
-        },
-      ];
+    const scores = [
+      { provider: "grok", category: "code-reasoning", answerRate: 0.9, sampleCount: 10, currentStrength: 9.0, suggestedStrength: 9.3, delta: 0.3 },
+      { provider: "deepseek", category: "code-reasoning", answerRate: 0.7, sampleCount: 5, currentStrength: 8.5, suggestedStrength: 7.9, delta: -0.6 },
+    ];
 
+    it("generates a human-readable diff in answer-rate terms", () => {
       const diff = generateConfigDiff(scores);
 
       expect(diff).toContain("code-reasoning:");
@@ -149,70 +140,60 @@ describe("BanditUpdate", () => {
       expect(diff).toContain("deepseek: 7.9");
       expect(diff).toContain("↑");
       expect(diff).toContain("↓");
-      expect(diff).toContain("90.0% win rate");
-      expect(diff).toContain("10 samples");
+      expect(diff).toContain("asked 10, 90.0% answered");
     });
 
-    it("should show unchanged for zero delta", () => {
-      const scores = [
-        {
-          provider: "gemini",
-          category: "audit",
-          empiricalWinRate: 0.9,
-          sampleCount: 20,
-          currentStrength: 9.0,
-          suggestedStrength: 9.0,
-          delta: 0,
-        },
-      ];
-
+    it("says what it does not measure", () => {
       const diff = generateConfigDiff(scores);
+      expect(diff).toContain("not answer quality");
+      expect(diff).not.toMatch(/win rate/i);
+    });
+
+    it("shows unchanged for zero delta", () => {
+      const diff = generateConfigDiff([
+        { provider: "gemini", category: "audit", answerRate: 0.9, sampleCount: 20, currentStrength: 9.0, suggestedStrength: 9.0, delta: 0 },
+      ]);
       expect(diff).toContain("unchanged");
     });
   });
 
   describe("runBanditUpdate", () => {
-    it("should produce a complete analysis result", () => {
+    it("produces a complete analysis result", () => {
+      const legacy = makeRecord({ providers_used: ["grok"] });
+      delete legacy.providers_failed;
+
       const records = [
-        makeRecord({ providers_used: ["grok"], task_type: "code-reasoning", success: true }),
-        makeRecord({ providers_used: ["grok"], task_type: "code-reasoning", success: false }),
-        makeRecord({ providers_used: ["deepseek"], task_type: "quick-check", success: true }),
-        makeRecord({ providers_used: ["deepseek"], task_type: "quick-check", success: true }),
-        makeRecord({ providers_used: ["deepseek"], task_type: "quick-check", success: true }),
+        makeRecord({ providers_used: ["grok"] }),
+        makeRecord({ providers_used: ["deepseek"], providers_failed: ["grok"] }),
+        makeRecord({ providers_used: ["deepseek"], task_type: "quick-check" }),
+        makeRecord({ providers_used: ["deepseek"], task_type: "quick-check" }),
+        legacy,
       ];
 
-      const currentStrengths = {
-        "code-reasoning": { grok: 9.0, deepseek: 8.5, gemini: 8.0 },
-        "quick-check": { deepseek: 9.5, grok: 7.0, gemini: 6.0 },
-      };
-
-      const result = runBanditUpdate(records, currentStrengths, {
-        windowDays: 30,
-        alpha: 0.3,
-      });
+      const result = runBanditUpdate(
+        records,
+        {
+          "code-reasoning": { grok: 9.0, deepseek: 8.5, gemini: 8.0 },
+          "quick-check": { deepseek: 9.5, grok: 7.0, gemini: 6.0 },
+        },
+        { windowDays: 30, alpha: 0.3 }
+      );
 
       expect(result.totalRecordsAnalyzed).toBe(5);
-      expect(result.scores.length).toBeGreaterThan(0);
+      expect(result.recordsWithoutFailureData).toBe(1);
       expect(result.configDiff).toContain("provider_strengths");
 
-      // Verify grok's win rate for code-reasoning: 1/2 = 50%
-      const grokCode = result.scores.find(
-        (s) => s.provider === "grok" && s.category === "code-reasoning"
-      );
-      expect(grokCode).toBeDefined();
-      expect(grokCode!.empiricalWinRate).toBeCloseTo(0.5);
+      const grokCode = result.scores.find((s) => s.provider === "grok" && s.category === "code-reasoning");
+      expect(grokCode!.answerRate).toBeCloseTo(0.5);
 
-      // Verify deepseek's win rate for quick-check: 3/3 = 100%
-      const dsQuick = result.scores.find(
-        (s) => s.provider === "deepseek" && s.category === "quick-check"
-      );
-      expect(dsQuick).toBeDefined();
-      expect(dsQuick!.empiricalWinRate).toBe(1);
+      const dsQuick = result.scores.find((s) => s.provider === "deepseek" && s.category === "quick-check");
+      expect(dsQuick!.answerRate).toBe(1);
     });
 
-    it("should handle empty history", () => {
+    it("handles empty history", () => {
       const result = runBanditUpdate([], {}, { windowDays: 30, alpha: 0.3 });
       expect(result.totalRecordsAnalyzed).toBe(0);
+      expect(result.recordsWithoutFailureData).toBe(0);
       expect(result.scores).toHaveLength(0);
     });
   });

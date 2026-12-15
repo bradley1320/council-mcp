@@ -14,14 +14,21 @@ export const RoutingRecordSchema = z.object({
   classifier_method: z.enum(["heuristic", "semantic", "llm", "override", "fallback"]),
   classifier_confidence: z.number().min(0).max(1),
   selected_strategy: z.enum(["single", "consensus", "pipeline"]),
-  providers_used: z.array(z.string()),
+  providers_used: z.array(z.string()),  // Providers that returned a usable answer
+  // Providers that were asked and returned no usable answer: an error, a
+  // timeout, an open circuit breaker, or a reply the junk filter dropped.
+  // Absent on records written before failures were tracked; answer rates
+  // skip those, because without it a failure looks the same as not asking.
+  providers_failed: z.array(z.string()).optional(),
   fallback_triggered: z.boolean(),
   exploration_route: z.boolean(),
   human_approved: z.boolean().nullable(),   // true/false for gated ops, null for auto-approved
   latency_ms: z.number().nonnegative(),
   cost_usd: z.number().nonnegative(),
   success: z.boolean(),
-  agreement_score: z.number().min(0).max(1).nullable(), // For consensus, null otherwise
+  // Reserved for an agreement measure. Nothing computes one yet, so every
+  // record carries null; do not read meaning into it.
+  agreement_score: z.number().min(0).max(1).nullable(),
   output_tokens: z.number().int().nonnegative(),
 });
 

@@ -26,6 +26,12 @@ export interface ExecutionResult {
   fallbackTriggered: boolean;
   explorationRoute: boolean;
   totalLatencyMs: number;
+  /**
+   * Providers that were asked and gave no usable answer, in the order asked.
+   * Telemetry needs this to charge a failure to anyone: `responses` only
+   * ever holds what came back, so a failed primary used to vanish.
+   */
+  failedProviders: string[];
   filteredResponses?: Array<{ provider: string; reason: string }>;
   degraded?: boolean;
   degradedReason?: string;
@@ -150,10 +156,12 @@ async function executeSingle(
       fallbackTriggered: false,
       explorationRoute: false,
       totalLatencyMs: Date.now() - start,
+      failedProviders: [],
     };
   }
 
   const available = await registry.getAvailableProviders();
+  const failed: string[] = [];
   const availableMap = new Map(available.map((p) => [p.name, p]));
 
   // Check for exploration route (epsilon-greedy)
@@ -175,8 +183,10 @@ async function executeSingle(
           fallbackTriggered: false,
           explorationRoute: isExploration,
           totalLatencyMs: Date.now() - start,
+          failedProviders: failed,
         };
       }
+      failed.push(primary.name);
     }
   }
 
@@ -195,8 +205,10 @@ async function executeSingle(
           fallbackTriggered: true,
           explorationRoute: isExploration,
           totalLatencyMs: Date.now() - start,
+          failedProviders: failed,
         };
       }
+      failed.push(fallback.name);
     }
   }
 
@@ -213,8 +225,10 @@ async function executeSingle(
         fallbackTriggered: true,
         explorationRoute: isExploration,
         totalLatencyMs: Date.now() - start,
+        failedProviders: failed,
       };
     }
+    failed.push(provider.name);
   }
 
   // All providers failed
@@ -224,6 +238,7 @@ async function executeSingle(
     fallbackTriggered: true,
     explorationRoute: isExploration,
     totalLatencyMs: Date.now() - start,
+    failedProviders: failed,
   };
 }
 
@@ -250,6 +265,7 @@ async function executeConsensus(
       fallbackTriggered: false,
       explorationRoute: false,
       totalLatencyMs: Date.now() - start,
+      failedProviders: [],
       degraded: true,
       degradedReason: "No providers available",
     };
@@ -264,11 +280,14 @@ async function executeConsensus(
   );
 
   const successResponses: ProviderResponse[] = [];
-  for (const result of results) {
+  const failed: string[] = [];
+  results.forEach((result, i) => {
     if (result.status === "fulfilled" && result.value.status === "success") {
       successResponses.push(result.value);
+    } else {
+      failed.push(available[i]!.name);
     }
-  }
+  });
 
   // Inject Claude's analysis as a 4th council member (before junk filtering)
   if (claudeAnalysis) {
@@ -282,6 +301,11 @@ async function executeConsensus(
 
   // Filter junk responses before consensus analysis
   const { valid, filtered } = filterJunkResponses(successResponses);
+  // A reply the junk filter dropped was not a usable answer. Claude is not
+  // asked by this server -- its text is passed in -- so it is never charged.
+  for (const f of filtered) {
+    if (f.response.provider !== "claude") failed.push(f.response.provider);
+  }
 
   const analyzer = new ConsensusAnalyzer();
   const analysis = analyzer.analyze(valid);
@@ -300,6 +324,7 @@ async function executeConsensus(
     fallbackTriggered: false,
     explorationRoute: false,
     totalLatencyMs: Date.now() - start,
+    failedProviders: failed,
     filteredResponses: filtered.length > 0
       ? filtered.map((f) => ({ provider: f.response.provider, reason: f.reason }))
       : undefined,
@@ -330,6 +355,7 @@ async function executePipeline(
       fallbackTriggered: false,
       explorationRoute: false,
       totalLatencyMs: Date.now() - start,
+      failedProviders: [],
     };
   }
 
@@ -359,6 +385,7 @@ async function executePipeline(
     fallbackTriggered: false,
     explorationRoute: false,
     totalLatencyMs: Date.now() - start,
+    failedProviders: responses.filter((r) => r.status !== "success").map((r) => r.provider),
   };
 }
 
