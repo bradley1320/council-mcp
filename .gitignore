@@ -15,3 +15,6 @@ full-source.txt
 nul
 data/*.json
 !data/.gitkeep
+
+# Project notes for Claude Code. Kept on the local machine, never published.
+CLAUDE.md
