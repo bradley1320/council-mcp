@@ -71,7 +71,8 @@ server.tool(
 // council_route — intelligent routing with execution
 server.tool(
   "council_route",
-  "Intelligently route a task to the optimal provider or strategy. The system classifies the task, selects the best approach, and executes. For high-cost operations, returns a pending approval state.",
+  "Intelligently route a task to the optimal provider or strategy. The system classifies the task, selects the best approach, and executes. For high-cost operations, returns a pending approval state. " +
+    "Consensus routes also return council_audit's word-overlap grouping, which shows shared wording between answers, not verified agreement.",
   {
     prompt: z.string().max(50000).describe("The task to route and execute"),
     context: z.string().max(50000).optional().describe("Optional supporting documentation or code"),
@@ -94,7 +95,7 @@ server.tool(
       .optional()
       .describe("Optional per-provider system prompts. Map of provider name to role instruction."),
     claude_analysis: z.string().max(50000).optional()
-      .describe("Claude Code's own analysis to include as a 4th council member in consensus scoring"),
+      .describe("Claude Code's own analysis, included as a 4th member's answer in raw_responses and in the word-overlap grouping"),
   },
   async (args) => {
     const result = await councilRoute(routingConfig, registry, {
@@ -157,7 +158,9 @@ server.tool(
 // council_audit — fan out a structured prompt to all providers
 server.tool(
   "council_audit",
-  "Fan out a structured prompt to multiple LLM providers (Gemini, Grok, DeepSeek) in parallel, collect responses, and return structured JSON with consensus items, disagreements, and recommendations.",
+  "Fan out a structured prompt to multiple LLM providers (Gemini, Grok, DeepSeek) in parallel and return every answer in raw_responses. " +
+    "The answers are also grouped by shared wording: `consensus` lists sentences whose key words overlap across providers, `disagreements` lists overlapping sentences where one side uses more negation words, " +
+    "and `recommendations` lists the rest. That grouping is a word-overlap heuristic, not a check that the providers agree; read raw_responses before relying on it.",
   {
     brief: z.string().max(50000).describe(
       "The full context and question to send to all council members. Include relevant code, specs, or context."
@@ -180,7 +183,7 @@ server.tool(
       .optional()
       .describe("Optional per-provider system prompts. Map of provider name to role instruction."),
     claude_analysis: z.string().max(50000).optional()
-      .describe("Claude Code's own analysis to include as a 4th council member in consensus scoring"),
+      .describe("Claude Code's own analysis, included as a 4th member's answer in raw_responses and in the word-overlap grouping"),
   },
   async (args) => {
     const auditStart = Date.now();

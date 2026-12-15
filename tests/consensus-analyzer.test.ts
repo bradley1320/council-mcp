@@ -34,8 +34,9 @@ describe("ConsensusAnalyzer", () => {
     });
   });
 
-  describe("agreement detection", () => {
-    it("should detect consensus when two providers make similar points", () => {
+  // "consensus" here means shared wording, which is all the analyzer measures.
+  describe("word-overlap grouping", () => {
+    it("groups sentences from two providers that share key words", () => {
       const result = analyzer.analyze([
         makeResponse("gemini", "You should add input validation to prevent SQL injection attacks."),
         makeResponse("grok", "Input validation is critical for preventing SQL injection vulnerabilities."),
@@ -49,7 +50,7 @@ describe("ConsensusAnalyzer", () => {
       expect(hasValidation).toBe(true);
     });
 
-    it("should detect consensus across three providers", () => {
+    it("groups overlapping sentences across three providers", () => {
       const result = analyzer.analyze([
         makeResponse("gemini", "Add error handling for the database connection failures."),
         makeResponse("grok", "Error handling for database connection should be implemented."),
@@ -59,7 +60,7 @@ describe("ConsensusAnalyzer", () => {
       expect(result.consensus.length).toBeGreaterThan(0);
     });
 
-    it("should not match unrelated points", () => {
+    it("does not group sentences with no shared key words", () => {
       const result = analyzer.analyze([
         makeResponse("gemini", "Use TypeScript for type safety in the project."),
         makeResponse("grok", "Deploy the application using Docker containers on Kubernetes."),
@@ -71,17 +72,51 @@ describe("ConsensusAnalyzer", () => {
     });
   });
 
-  describe("disagreement detection", () => {
-    it("should detect contradictions between providers", () => {
+  describe("negation-difference grouping", () => {
+    it("files overlapping sentences that differ in negation words as disagreements", () => {
+      const result = analyzer.analyze([
+        makeResponse("gemini", "Run the database migrations before deploying the new release."),
+        makeResponse("grok", "Never run the database migrations before deploying the new release."),
+      ]);
+
+      expect(result.disagreements).toHaveLength(1);
+      expect(result.consensus).toHaveLength(0);
+    });
+  });
+
+  // What the README and tool descriptions promise is exactly this much, and
+  // no more. These pin the limits so nobody re-describes the output as
+  // "agreement" without changing the method first.
+  describe("documented limits: wording, not meaning", () => {
+    it("files opposite advice that shares wording under consensus", () => {
+      const result = analyzer.analyze([
+        makeResponse("gemini", "Hash passwords with bcrypt before storing them."),
+        makeResponse("grok", "Hash passwords with MD5 before storing them."),
+      ]);
+
+      expect(result.consensus).toHaveLength(1);
+      expect(result.disagreements).toHaveLength(0);
+    });
+
+    it("files the same advice plus a 'but' clause under disagreements", () => {
+      const result = analyzer.analyze([
+        makeResponse("gemini", "Store session tokens in HttpOnly cookies."),
+        makeResponse("grok", "Store session tokens in HttpOnly cookies, but rotate them on login."),
+      ]);
+
+      expect(result.disagreements).toHaveLength(1);
+      expect(result.consensus).toHaveLength(0);
+    });
+
+    it("misses a real contradiction phrased in different words", () => {
       const result = analyzer.analyze([
         makeResponse("gemini", "You should definitely use a SQL database for this relational data model."),
         makeResponse("grok", "You should not use a SQL database for this. Avoid relational databases and use NoSQL instead."),
       ]);
 
-      // The negation difference should flag this as a disagreement
-      expect(result.disagreements.length).toBeGreaterThanOrEqual(0);
-      // Note: this may appear as consensus if the similarity is high
-      // but the negation detection should catch it
+      expect(result.disagreements).toHaveLength(0);
+      expect(result.consensus).toHaveLength(0);
+      expect(result.recommendations.length).toBeGreaterThan(0);
     });
   });
 

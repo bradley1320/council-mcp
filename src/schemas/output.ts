@@ -8,19 +8,19 @@ export const CouncilAuditOutput = z.object({
     reason: z.string(),
   })),
   consensus: z.array(z.string()).describe(
-    "Points that 2+ providers agree on"
+    "Sentences whose key words overlap (Jaccard >= 0.3) across 2+ providers. Shared wording, not verified agreement"
   ),
   disagreements: z.array(z.object({
     topic: z.string(),
     positions: z.record(z.string(), z.string()),
   })).describe(
-    "Points where providers give conflicting advice"
+    "Overlapping sentences where one side has more negation words (not, avoid, instead, but...). A wording signal, not verified conflict"
   ),
   recommendations: z.array(z.object({
     provider: z.string(),
     recommendation: z.string(),
   })).describe(
-    "Individual recommendations that didn't reach consensus"
+    "Sentences that did not overlap with any other provider's"
   ),
   raw_responses: z.array(z.object({
     provider: z.string(),
@@ -37,7 +37,7 @@ export const CouncilAuditOutput = z.object({
     provider: z.string(),
     reason: z.string(),
   })).optional().describe(
-    "Responses that were filtered out before consensus analysis"
+    "Responses dropped as junk (too short, refusal boilerplate) before the overlap grouping"
   ),
   degraded: z.boolean().optional().describe(
     "True if fewer than min_providers returned valid responses"
@@ -46,7 +46,7 @@ export const CouncilAuditOutput = z.object({
     "Explanation of why the result is degraded"
   ),
   claude_analysis: z.string().optional().describe(
-    "Claude Code's analysis that participated in consensus scoring"
+    "Claude Code's analysis, as passed in; it is also grouped with the provider answers"
   ),
 });
 
