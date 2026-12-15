@@ -352,6 +352,7 @@ async function executeAndFormat(
     classifierConfidence: confidence,
     strategy,
     providersUsed: successfulResponses.map((r) => r.provider),
+    providersFailed: result.failedProviders,
     fallbackTriggered: result.fallbackTriggered,
     explorationRoute: result.explorationRoute,
     humanApproved: null, // TODO: pass through from approval flow

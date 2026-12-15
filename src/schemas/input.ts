@@ -24,7 +24,7 @@ export const CouncilAuditInput = z.object({
       "Optional per-provider system prompts. Map of provider name to role instruction."
     ),
   claude_analysis: z.string().max(50000).optional()
-    .describe("Claude Code's own analysis to include as a 4th council member in consensus scoring"),
+    .describe("Claude Code's own analysis, included as a 4th member's answer in raw_responses and in the word-overlap grouping"),
 });
 
 export type CouncilAuditInput = z.infer<typeof CouncilAuditInput>;

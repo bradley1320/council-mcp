@@ -3,16 +3,13 @@
  * Offline analysis script for routing history.
  *
  * Usage: npx tsx scripts/analyze-history.ts [path-to-history]
- * Default: data/routing_history.json
+ * Default: COUNCIL_HISTORY_PATH, else data/routing_history.json
  */
 import { readFileSync } from "fs";
-import { resolve, dirname } from "path";
-import { fileURLToPath } from "url";
 import { parseHistory, analyzeHistory } from "../src/telemetry/history-analyzer.js";
+import { getHistoryPath } from "../src/telemetry/history-logger.js";
 
-const __dirname = dirname(fileURLToPath(import.meta.url));
-const defaultPath = resolve(__dirname, "..", "data", "routing_history.json");
-const historyPath = process.argv[2] ?? defaultPath;
+const historyPath = process.argv[2] ?? getHistoryPath();
 
 try {
   const content = readFileSync(historyPath, "utf8");
@@ -25,9 +22,13 @@ try {
     console.log(`Date range: ${analysis.dateRange.earliest} → ${analysis.dateRange.latest}`);
   }
 
-  console.log("\n--- Win Rate per Provider per Category ---");
-  for (const wr of analysis.winRates) {
-    console.log(`  ${wr.provider}/${wr.category}: ${(wr.winRate * 100).toFixed(1)}% (${wr.successfulRoutes}/${wr.totalRoutes})`);
+  console.log("\n--- Answer Rate per Provider per Category ---");
+  console.log("  (usable answers / times asked; reliability, not answer quality)");
+  if (analysis.recordsWithoutFailureData > 0) {
+    console.log(`  Skipped ${analysis.recordsWithoutFailureData} records written before failures were tracked.`);
+  }
+  for (const ar of analysis.answerRates) {
+    console.log(`  ${ar.provider}/${ar.category}: ${(ar.answerRate * 100).toFixed(1)}% (${ar.answered}/${ar.asked})`);
   }
 
   console.log("\n--- Classifier Distribution ---");

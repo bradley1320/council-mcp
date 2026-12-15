@@ -15,20 +15,33 @@ import { countTokens } from "../utils/token-counter.js";
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_HISTORY_PATH = resolve(__dirname, "..", "..", "data", "routing_history.json");
 
-let historyPath = DEFAULT_HISTORY_PATH;
+let historyPathOverride: string | null = null;
+
+/**
+ * Where routing records are written and read.
+ *
+ * COUNCIL_HISTORY_PATH is read on every call, not captured at import, so the
+ * test suite can point it at a scratch file. Before it could, every run of
+ * the suite appended its mocked routes to the real history -- about nine in
+ * ten of the records on the machine where this was found, and those are what
+ * council_status went on to report as the recent success rate.
+ */
+export function getHistoryPath(): string {
+  return historyPathOverride ?? (process.env["COUNCIL_HISTORY_PATH"] || DEFAULT_HISTORY_PATH);
+}
 
 /**
  * Override the history file path (for testing).
  */
 export function setHistoryPath(path: string): void {
-  historyPath = path;
+  historyPathOverride = path;
 }
 
 /**
- * Reset history path to default.
+ * Drop any override set by setHistoryPath.
  */
 export function resetHistoryPath(): void {
-  historyPath = DEFAULT_HISTORY_PATH;
+  historyPathOverride = null;
 }
 
 /**
@@ -48,6 +61,11 @@ export function buildRecord(params: {
   classifierConfidence: number;
   strategy: string;
   providersUsed: string[];
+  /**
+   * Required, not defaulted: a caller that forgot it would log "nobody
+   * failed", which is how every provider came to read 100% in the first place.
+   */
+  providersFailed: string[];
   fallbackTriggered: boolean;
   explorationRoute: boolean;
   humanApproved: boolean | null;
@@ -66,6 +84,7 @@ export function buildRecord(params: {
     classifier_confidence: params.classifierConfidence,
     selected_strategy: params.strategy as RoutingRecord["selected_strategy"],
     providers_used: params.providersUsed,
+    providers_failed: params.providersFailed,
     fallback_triggered: params.fallbackTriggered,
     exploration_route: params.explorationRoute,
     human_approved: params.humanApproved,
@@ -85,6 +104,8 @@ export function logRecord(record: RoutingRecord): void {
   try {
     // Validate before writing
     RoutingRecordSchema.parse(record);
+
+    const historyPath = getHistoryPath();
 
     // Ensure data directory exists
     const dir = dirname(historyPath);

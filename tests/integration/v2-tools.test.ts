@@ -452,6 +452,73 @@ describe("v2 tools integration", () => {
     });
   });
 
+  describe("failure telemetry", () => {
+    // Answer rates are only honest if a provider that was asked and failed is
+    // written down as having failed. It used to be dropped from every record.
+    async function withHistory(run: () => Promise<void>): Promise<Array<Record<string, unknown>>> {
+      const fs = await import("fs");
+      const os = await import("os");
+      const path = await import("path");
+      const tmpFile = path.join(os.tmpdir(), `council-test-failures-${Date.now()}-${Math.random()}.jsonl`);
+      setHistoryPath(tmpFile);
+      try {
+        await run();
+        return fs.readFileSync(tmpFile, "utf8").trim().split("\n").map((l: string) => JSON.parse(l));
+      } finally {
+        resetHistoryPath();
+        try { fs.unlinkSync(tmpFile); } catch { /* ignore */ }
+      }
+    }
+
+    it("charges a failed primary in the route record", async () => {
+      const failing = new ProviderRegistry();
+      failing.register({
+        name: "grok",
+        isAvailable: vi.fn().mockResolvedValue(true),
+        query: vi.fn().mockResolvedValue({ provider: "grok", response: "", latencyMs: 5, status: "error", error: "HTTP 500" }),
+      });
+      failing.register(mockProvider("deepseek"));
+      failing.register(mockProvider("gemini"));
+      const noExploration: RoutingConfig = { ...config, classifier: { ...config.classifier, exploration_rate: 0 } };
+
+      const records = await withHistory(async () => {
+        const result = await councilRoute(noExploration, failing, {
+          prompt: "Fix this:\n```ts\nconst x: number = 'a';\n```", // code block: code-reasoning, primary grok
+          strategy_override: "single",
+          auto_approve: true,
+        });
+        expect(result.status).toBe("completed");
+      });
+
+      const record = records[records.length - 1];
+      expect(record.providers_used).toEqual(["deepseek"]);
+      expect(record.providers_failed).toEqual(["grok"]);
+    });
+
+    it("logs a pipeline that fails part-way, naming the failed step's provider", async () => {
+      const partial = new ProviderRegistry();
+      partial.register(mockProvider("grok"));
+
+      const records = await withHistory(async () => {
+        const result = await councilPipeline(config, partial, {
+          initial_prompt: "Review this code",
+          steps: [
+            { provider: "grok", instruction: "Initial review" },
+            { provider: "deepseek", instruction: "Follow-up" }, // not registered
+          ],
+        });
+        expect(result.status).toBe("error");
+      });
+
+      const steps = records.filter((r) => r.task_type === "pipeline-step");
+      expect(steps.map((r) => r.providers_failed)).toEqual([[], ["deepseek"]]);
+      const run = records.find((r) => r.task_type === "pipeline")!;
+      expect(run.success).toBe(false);
+      expect(run.providers_used).toEqual(["grok"]);
+      expect(run.providers_failed).toEqual(["deepseek"]);
+    });
+  });
+
   describe("classify → route with strategy_override matching", () => {
     it("MEDIUM: classify recommendation should be consistent when used as route override", async () => {
       // Use a prompt that heuristic layer classifies confidently (not fallback)

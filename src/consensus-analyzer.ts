@@ -1,3 +1,28 @@
+/**
+ * Word-overlap grouping of provider answers. Not an agreement check.
+ *
+ * What it does, exactly:
+ *   1. Splits each answer into sentences and keeps each sentence's words,
+ *      minus a stop-word list.
+ *   2. For every pair of sentences from two different providers, takes the
+ *      Jaccard overlap of those word sets.
+ *   3. Pairs at 0.3 or above are grouped. If one sentence of the pair has
+ *      more "negation" words (not, never, avoid, instead, but, however...)
+ *      than the other, the pair goes in `disagreements`; otherwise the longer
+ *      sentence goes in `consensus`. Every unpaired sentence goes in
+ *      `recommendations`.
+ *
+ * So `consensus` means "these sentences share wording", and `disagreements`
+ * means "these sentences share wording and differ in negation words". Neither
+ * reads meaning. Pinned in tests/consensus-analyzer.test.ts: "hash passwords
+ * with bcrypt" and "hash passwords with MD5" land in consensus; the same
+ * advice with an added "but ..." lands in disagreements; "use SQL" against
+ * "avoid relational databases, use NoSQL" lands in neither. Read
+ * raw_responses before acting on any of the three lists.
+ *
+ * The output keys keep their v1 names so existing council_audit callers do
+ * not break; the descriptions say what they hold.
+ */
 import { ProviderResponse } from "./providers/provider.js";
 import { CouncilAuditOutput } from "./schemas/output.js";
 

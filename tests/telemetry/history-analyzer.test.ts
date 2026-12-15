@@ -12,6 +12,7 @@ function makeRecord(overrides: Partial<RoutingRecord> = {}): RoutingRecord {
     classifier_confidence: 0.91,
     selected_strategy: "single",
     providers_used: ["grok"],
+    providers_failed: [],
     fallback_triggered: false,
     exploration_route: false,
     human_approved: null,
@@ -63,23 +64,36 @@ describe("HistoryAnalyzer", () => {
       expect(result.dateRange?.latest).toBe("2026-02-27T10:00:00.000Z");
     });
 
-    it("should compute win rates per provider per category", () => {
+    it("should compute answer rates per provider per category", () => {
       const records = [
-        makeRecord({ providers_used: ["grok"], task_type: "code-reasoning", success: true }),
-        makeRecord({ providers_used: ["grok"], task_type: "code-reasoning", success: true }),
-        makeRecord({ providers_used: ["grok"], task_type: "code-reasoning", success: false }),
-        makeRecord({ providers_used: ["deepseek"], task_type: "quick-check", success: true }),
+        makeRecord({ providers_used: ["grok"], task_type: "code-reasoning" }),
+        makeRecord({ providers_used: ["grok"], task_type: "code-reasoning" }),
+        makeRecord({ providers_used: ["deepseek"], providers_failed: ["grok"], task_type: "code-reasoning" }),
+        makeRecord({ providers_used: ["deepseek"], task_type: "quick-check" }),
       ];
       const result = analyzeHistory(records);
 
-      const grokCode = result.winRates.find((w) => w.provider === "grok" && w.category === "code-reasoning");
+      const grokCode = result.answerRates.find((w) => w.provider === "grok" && w.category === "code-reasoning");
       expect(grokCode).toBeDefined();
-      expect(grokCode!.winRate).toBeCloseTo(2 / 3);
-      expect(grokCode!.totalRoutes).toBe(3);
+      expect(grokCode!.answerRate).toBeCloseTo(2 / 3);
+      expect(grokCode!.asked).toBe(3);
+      expect(grokCode!.answered).toBe(2);
 
-      const dsQuick = result.winRates.find((w) => w.provider === "deepseek" && w.category === "quick-check");
+      const dsQuick = result.answerRates.find((w) => w.provider === "deepseek" && w.category === "quick-check");
       expect(dsQuick).toBeDefined();
-      expect(dsQuick!.winRate).toBe(1);
+      expect(dsQuick!.answerRate).toBe(1);
+    });
+
+    it("leaves records without failure data out of answer rates", () => {
+      // Without providers_failed a failure looks like never asking, so the
+      // provider would read 100%. That record must not count at all.
+      const legacy = makeRecord({ providers_used: ["grok"], success: false });
+      delete legacy.providers_failed;
+
+      const result = analyzeHistory([legacy]);
+      expect(result.answerRates).toEqual([]);
+      expect(result.recordsWithoutFailureData).toBe(1);
+      expect(result.totalRecords).toBe(1);
     });
 
     it("should compute classifier statistics", () => {

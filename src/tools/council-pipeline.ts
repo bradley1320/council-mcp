@@ -104,6 +104,7 @@ export async function councilPipeline(
         output_preview: "",
         error: `Provider "${step.provider}" is not available`,
       });
+      logPipelineRun(input.initial_prompt, trace, Date.now() - startTime, totalCostUsd, lastOutput);
 
       return {
         status: "error",
@@ -137,6 +138,7 @@ export async function councilPipeline(
     });
 
     if (response.status !== "success") {
+      logPipelineRun(input.initial_prompt, trace, Date.now() - startTime, totalCostUsd, lastOutput);
       return {
         status: "error",
         message: `Pipeline failed at step ${stepNum} (${step.provider}): ${response.error ?? response.status}`,
@@ -150,44 +152,7 @@ export async function councilPipeline(
   }
 
   const totalLatencyMs = Date.now() - startTime;
-
-  // --- Telemetry: per-step records ---
-  for (const step of trace) {
-    logRecord(buildRecord({
-      prompt: input.initial_prompt,
-      taskType: "pipeline-step",
-      classifierMethod: "override",
-      classifierConfidence: 1.0,
-      strategy: "pipeline",
-      providersUsed: [step.provider],
-      fallbackTriggered: false,
-      explorationRoute: false,
-      humanApproved: null,
-      latencyMs: step.latency_ms,
-      costUsd: 0,
-      success: step.status === "success",
-      agreementScore: null,
-      responseText: step.output_preview,
-    }));
-  }
-
-  // --- Telemetry: aggregate record ---
-  logRecord(buildRecord({
-    prompt: input.initial_prompt,
-    taskType: "pipeline",
-    classifierMethod: "override",
-    classifierConfidence: 1.0,
-    strategy: "pipeline",
-    providersUsed: trace.map((s) => s.provider),
-    fallbackTriggered: false,
-    explorationRoute: false,
-    humanApproved: null,
-    latencyMs: totalLatencyMs,
-    costUsd: totalCostUsd,
-    success: true,
-    agreementScore: null,
-    responseText: lastOutput,
-  }));
+  logPipelineRun(input.initial_prompt, trace, totalLatencyMs, totalCostUsd, lastOutput);
 
   return {
     status: "completed",
@@ -244,4 +209,59 @@ async function safeQuery(
       error: err instanceof Error ? err.message : String(err),
     };
   }
+}
+
+/**
+ * One record per step, then one for the run.
+ *
+ * Called on every exit, failed ones included. It used to run only after the
+ * last step succeeded, so a step that failed was never written down and no
+ * provider was ever charged with a pipeline failure.
+ */
+function logPipelineRun(
+  prompt: string,
+  trace: PipelineStepResult[],
+  totalLatencyMs: number,
+  totalCostUsd: number,
+  lastOutput: string
+): void {
+  const answered = (s: PipelineStepResult): boolean => s.status === "success";
+
+  for (const step of trace) {
+    logRecord(buildRecord({
+      prompt,
+      taskType: "pipeline-step",
+      classifierMethod: "override",
+      classifierConfidence: 1.0,
+      strategy: "pipeline",
+      providersUsed: answered(step) ? [step.provider] : [],
+      providersFailed: answered(step) ? [] : [step.provider],
+      fallbackTriggered: false,
+      explorationRoute: false,
+      humanApproved: null,
+      latencyMs: step.latency_ms,
+      costUsd: 0,
+      success: answered(step),
+      agreementScore: null,
+      responseText: step.output_preview,
+    }));
+  }
+
+  logRecord(buildRecord({
+    prompt,
+    taskType: "pipeline",
+    classifierMethod: "override",
+    classifierConfidence: 1.0,
+    strategy: "pipeline",
+    providersUsed: trace.filter(answered).map((s) => s.provider),
+    providersFailed: trace.filter((s) => !answered(s)).map((s) => s.provider),
+    fallbackTriggered: false,
+    explorationRoute: false,
+    humanApproved: null,
+    latencyMs: totalLatencyMs,
+    costUsd: totalCostUsd,
+    success: trace.length > 0 && trace.every(answered),
+    agreementScore: null,
+    responseText: lastOutput,
+  }));
 }

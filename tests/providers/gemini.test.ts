@@ -63,6 +63,20 @@ const TIER_ERROR =
   "Antigravity suite of products: https://antigravity.google\n" +
   "  ineligibleTiers: [ { reasonCode: 'UNSUPPORTED_CLIENT', tierId: 'free-tier' } ]";
 
+/**
+ * Verbatim from gemini-cli 0.58 on an API key Google accepted, 2026-12-15:
+ * every model answered this, and the CLI gave up after its own retries.
+ */
+const OVERLOAD_ERROR =
+  'Attempt 3 failed with status 503. Retrying with backoff... _ApiError: {"error":{"message":"{\\n  \\"error\\": ' +
+  '{\\n    \\"code\\": 503,\\n    \\"message\\": \\"This model is currently experiencing high demand. Spikes in ' +
+  'demand are usually temporary. Please try again later.\\",\\n    \\"status\\": \\"UNAVAILABLE\\"\\n  }\\n}\\n"}}';
+
+/** Verbatim from the same key, same day, with GEMINI_MODEL=gemini-2.5-pro. */
+const RETIRED_MODEL_ERROR =
+  "ModelNotFoundError: This model models/gemini-2.5-pro is no longer available to new users. " +
+  "Please update your code to use models/gemini-3.8-flash for the latest features and improvements.";
+
 /** The second gate, which fires independently of authentication. */
 const TRUST_ERROR =
   "Gemini CLI is not running in a trusted directory. To proceed, either use `--skip-trust`, " +
@@ -345,6 +359,33 @@ describe("GeminiProvider", () => {
       expect(health.remedy).toMatch(/re-authenticate/i);
     });
 
+    it("reports a 503 overload as unavailable — Google's outage, not a bad key", async () => {
+      mockProbe({ code: 1, stderr: OVERLOAD_ERROR });
+
+      const health = await provider.checkHealth();
+      expect(health.readiness).toBe("unavailable");
+      expect(health.detail).toContain("high demand");
+      expect(health.remedy).toMatch(/Google's side/);
+      expect(health.remedy).not.toMatch(/re-authenticate/i);
+    });
+
+    it("names GEMINI_MODEL when Google has retired the model", async () => {
+      mockProbe({ code: 1, stderr: RETIRED_MODEL_ERROR });
+
+      const health = await provider.checkHealth();
+      expect(health.readiness).toBe("blocked");
+      expect(health.detail).toContain("gemini-3.8-flash");
+      expect(health.remedy).toContain("GEMINI_MODEL");
+    });
+
+    it("prefers the human fix when a refusal follows retried 503s", async () => {
+      mockProbe({ code: 1, stderr: `${OVERLOAD_ERROR}\n${RETIRED_MODEL_ERROR}` });
+
+      const health = await provider.checkHealth();
+      expect(health.readiness).toBe("blocked");
+      expect(health.remedy).toContain("GEMINI_MODEL");
+    });
+
     it("still reports blocked for a failure it cannot classify", async () => {
       mockProbe({ code: 3, stderr: "something nobody has seen before" });
 
@@ -389,8 +430,10 @@ describe("GeminiProvider", () => {
       setTimeout(() => proc.stderr.push("ApiError: overloaded\n  status: 503"), 5);
 
       const health = await provider.checkHealth();
+      expect(health.readiness).toBe("unavailable");
       expect(health.detail).toContain("503");
       expect(health.remedy).toContain("503");
+      expect(health.remedy).toMatch(/still retrying/);
       vi.unstubAllEnvs();
     });
 

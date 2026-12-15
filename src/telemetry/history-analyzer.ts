@@ -2,19 +2,22 @@
  * History Analyzer — Offline analysis of routing history.
  *
  * Reads routing_history.json (JSONL) and produces:
- * 1. Win rate per provider per category
+ * 1. Answer rate per provider per category: the share of requests that came
+ *    back with a usable answer. Reliability, not answer quality.
  * 2. Classifier accuracy audit
  * 3. Cost savings report
  * 4. Latency distribution
  */
 import { RoutingRecordSchema, type RoutingRecord } from "./history-schema.js";
 
-export interface ProviderWinRate {
+export interface ProviderAnswerRate {
   provider: string;
   category: string;
-  totalRoutes: number;
-  successfulRoutes: number;
-  winRate: number;
+  /** Times the provider was asked. */
+  asked: number;
+  /** Times it came back with a usable answer. */
+  answered: number;
+  answerRate: number;
 }
 
 export interface ClassifierStats {
@@ -44,7 +47,9 @@ export interface LatencyStats {
 export interface AnalysisResult {
   totalRecords: number;
   dateRange: { earliest: string; latest: string } | null;
-  winRates: ProviderWinRate[];
+  answerRates: ProviderAnswerRate[];
+  /** Records written before failures were tracked; left out of answerRates. */
+  recordsWithoutFailureData: number;
   classifierStats: ClassifierStats[];
   costReport: CostReport;
   latencyStats: LatencyStats[];
@@ -78,7 +83,8 @@ export function analyzeHistory(records: RoutingRecord[]): AnalysisResult {
     return {
       totalRecords: 0,
       dateRange: null,
-      winRates: [],
+      answerRates: [],
+      recordsWithoutFailureData: 0,
       classifierStats: [],
       costReport: { totalCostUsd: 0, totalRoutes: 0, avgCostPerRoute: 0, hypotheticalConsensusCost: 0, savingsUsd: 0 },
       latencyStats: [],
@@ -88,7 +94,8 @@ export function analyzeHistory(records: RoutingRecord[]): AnalysisResult {
   return {
     totalRecords: records.length,
     dateRange: getDateRange(records),
-    winRates: computeWinRates(records),
+    answerRates: computeAnswerRates(records),
+    recordsWithoutFailureData: records.filter((r) => r.providers_failed === undefined).length,
     classifierStats: computeClassifierStats(records),
     costReport: computeCostReport(records),
     latencyStats: computeLatencyStats(records),
@@ -100,17 +107,29 @@ function getDateRange(records: RoutingRecord[]): { earliest: string; latest: str
   return { earliest: sorted[0], latest: sorted[sorted.length - 1] };
 }
 
-function computeWinRates(records: RoutingRecord[]): ProviderWinRate[] {
-  const map = new Map<string, { total: number; success: number }>();
+/**
+ * answered / asked, per provider per category.
+ *
+ * providers_used lists only the providers that answered, so counting it
+ * against r.success (as this once did) scored every listed provider 100%.
+ * Failures have to come from providers_failed, and records without that field
+ * are skipped. Claude is passed in by the caller, never asked, so never scored.
+ */
+function computeAnswerRates(records: RoutingRecord[]): ProviderAnswerRate[] {
+  const map = new Map<string, { asked: number; answered: number }>();
+  const tally = (provider: string, category: string, answered: boolean): void => {
+    if (provider === "claude") return;
+    const key = `${provider}:${category}`;
+    const entry = map.get(key) ?? { asked: 0, answered: 0 };
+    entry.asked++;
+    if (answered) entry.answered++;
+    map.set(key, entry);
+  };
 
   for (const r of records) {
-    for (const provider of r.providers_used) {
-      const key = `${provider}:${r.task_type}`;
-      const entry = map.get(key) ?? { total: 0, success: 0 };
-      entry.total++;
-      if (r.success) entry.success++;
-      map.set(key, entry);
-    }
+    if (r.providers_failed === undefined) continue;
+    for (const provider of r.providers_used) tally(provider, r.task_type, true);
+    for (const provider of r.providers_failed) tally(provider, r.task_type, false);
   }
 
   return Array.from(map.entries()).map(([key, stats]) => {
@@ -118,9 +137,9 @@ function computeWinRates(records: RoutingRecord[]): ProviderWinRate[] {
     return {
       provider,
       category,
-      totalRoutes: stats.total,
-      successfulRoutes: stats.success,
-      winRate: stats.total > 0 ? stats.success / stats.total : 0,
+      asked: stats.asked,
+      answered: stats.answered,
+      answerRate: stats.asked > 0 ? stats.answered / stats.asked : 0,
     };
   });
 }
