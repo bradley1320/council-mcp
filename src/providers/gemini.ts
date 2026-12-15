@@ -68,7 +68,26 @@ const REFUSAL_PATTERNS: Array<{ test: RegExp; remedy: string }> = [
     remedy:
       "The account is out of quota or is being rate limited. Wait for the window to reset, or check usage limits on the Google account the CLI is signed into.",
   },
+  {
+    // Google retires models for new keys while older CLI releases still
+    // default to them, so this arrives on a perfectly valid key.
+    test: /ModelNotFoundError|no longer available|\bNOT_FOUND\b/i,
+    remedy:
+      "The model gemini-cli asked for is retired or unknown to this key. Set GEMINI_MODEL in .env to a current model (Google's message above names one), " +
+      "or update the CLI so its default is current: npm install -g @google/gemini-cli@latest",
+  },
 ];
+
+/**
+ * Google shedding load. The key was accepted and nothing on this machine is
+ * wrong, so this is an outage ("unavailable"), not a refusal ("blocked"):
+ * calling it blocked sends someone off to rotate a key that works.
+ */
+const OVERLOAD_PATTERN = /\b503\b|high demand|overloaded/i;
+
+const OVERLOAD_REMEDY =
+  "Google's API answered 503 (overloaded). That is on Google's side: the key was accepted and no setting here needs to change. " +
+  "It usually clears on its own; retry later, or route elsewhere with provider_override.";
 
 /**
  * Read a failed CLI run as either a refusal or an outage.
@@ -84,6 +103,12 @@ function classifyFailure(text: string): { readiness: ProviderReadiness; remedy: 
     // A trust gate and an auth failure can both fire on one run, and fixing
     // only whichever we ranked first leaves it exactly as broken.
     return { readiness: "blocked", remedy: remedies.join(" ") };
+  }
+
+  // Checked after the refusals: a run that retried a 503 and then hit a real
+  // refusal still needs the human fix more than it needs patience.
+  if (OVERLOAD_PATTERN.test(text)) {
+    return { readiness: "unavailable", remedy: OVERLOAD_REMEDY };
   }
 
   return {
@@ -198,12 +223,13 @@ export class GeminiProvider implements Provider {
     }
 
     if (result.status === "timeout") {
-      return unavailable(
-        this.name,
-        result.error ?? `Probe query did not return within ${timeout}ms.`,
-        "The CLI started but never answered. A 503 or quota message in the output above means Google is refusing the request and the CLI is retrying it silently — wait it out. Otherwise raise COUNCIL_HEALTH_PROBE_TIMEOUT_MS, or run `gemini -p hello` by hand to see where it stalls.",
-        elapsed
-      );
+      const detail = result.error ?? `Probe query did not return within ${timeout}ms.`;
+      // The CLI retries a 503 silently until our ceiling, so an overload
+      // arrives here as a stall with the 503 sitting in its last output.
+      const remedy = OVERLOAD_PATTERN.test(detail)
+        ? `${OVERLOAD_REMEDY} The CLI was still retrying when the ${timeout}ms probe ceiling ran out.`
+        : "The CLI started but never answered. Raise COUNCIL_HEALTH_PROBE_TIMEOUT_MS, or run `gemini -p hello` by hand to see where it stalls.";
+      return unavailable(this.name, detail, remedy, elapsed);
     }
 
     const detail = result.error ?? "Probe query failed.";
