@@ -4,7 +4,7 @@
 import { readFileSync } from "fs";
 import { resolve, dirname } from "path";
 import { fileURLToPath } from "url";
-import yaml from "js-yaml";
+import { load } from "js-yaml";
 import { z } from "zod";
 import { TaskCategories, Strategies, ProviderNames } from "./taxonomy.js";
 
@@ -118,7 +118,7 @@ export function loadRoutingConfig(configPath?: string): RoutingConfig {
 
   let parsed: unknown;
   try {
-    parsed = yaml.load(raw);
+    parsed = load(raw);
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     throw new Error(
